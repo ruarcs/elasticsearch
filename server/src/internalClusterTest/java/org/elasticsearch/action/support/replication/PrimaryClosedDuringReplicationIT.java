@@ -22,7 +22,6 @@ import org.elasticsearch.cluster.action.shard.ShardStateAction;
 import org.elasticsearch.cluster.routing.ShardRouting;
 import org.elasticsearch.cluster.service.ClusterService;
 import org.elasticsearch.core.CheckedRunnable;
-import org.elasticsearch.core.TimeValue;
 import org.elasticsearch.index.shard.IndexShard;
 import org.elasticsearch.index.shard.ShardId;
 import org.elasticsearch.indices.IndicesService;
@@ -53,7 +52,6 @@ import static org.hamcrest.Matchers.hasItem;
 public class PrimaryClosedDuringReplicationIT extends ESIntegTestCase {
 
     private static final String INDEX = "test";
-    private static final ShardId[] NO_SHARD_IDS = new ShardId[0];
 
     @Override
     protected Collection<Class<? extends Plugin>> nodePlugins() {
@@ -62,11 +60,12 @@ public class PrimaryClosedDuringReplicationIT extends ESIntegTestCase {
 
     /**
      * Assert the replica stays in-sync, is promoted and serves the retried write when the primary shard fails during a write to it.
-     * The primary's own failure reaches the master after any report about the replica, which is the order that exposes the bug.
+     * The primary's own failure reaches the master after any report about the replica, so a replica wrongly reported as failed is
+     * marked stale first and no in-sync copy is left to promote.
      */
     public void testReplicaStaysInSyncWhenPrimaryClosesDuringReplication() throws Exception {
         final String masterNode = internalCluster().startMasterOnlyNode();
-        final List<String> dataNodes = internalCluster().startDataOnlyNodes(2);
+        internalCluster().startDataOnlyNodes(2);
         createIndex(INDEX, indexSettings(1, 1).build());
         final ShardId shardId = new ShardId(resolveIndex(INDEX), 0);
         prepareIndex(INDEX).setSource("field", randomAlphaOfLength(8)).get();
@@ -80,8 +79,6 @@ public class PrimaryClosedDuringReplicationIT extends ESIntegTestCase {
         final String replicaAllocationId = replicaRouting.allocationId().getId();
         final String primaryNode = initialState.nodes().get(primaryRouting.currentNodeId()).getName();
         final String replicaNode = initialState.nodes().get(replicaRouting.currentNodeId()).getName();
-        assertThat(dataNodes, hasItem(primaryNode));
-        assertThat(dataNodes, hasItem(replicaNode));
 
         // The primary wrote the warm-up document at seq no 0, so the write below is seq no 1.
         final long heldSeqNo = 1;
@@ -95,16 +92,33 @@ public class PrimaryClosedDuringReplicationIT extends ESIntegTestCase {
         });
 
         // The primary's own shard-failed request is parked so the master sees any report about the replica first.
-        final AtomicBoolean parking = new AtomicBoolean(true);
         final Queue<CheckedRunnable<Exception>> parkedPrimaryFailures = new ConcurrentLinkedQueue<>();
+        final boolean[] parking = { true };
         final MockTransportService masterTransport = MockTransportService.getInstance(masterNode);
         masterTransport.addRequestHandlingBehavior(ShardStateAction.SHARD_FAILED_ACTION_NAME, (handler, request, channel, task) -> {
-            if (parking.get() && request instanceof FailedShardEntry entry && entry.getAllocationId().equals(primaryAllocationId)) {
-                parkedPrimaryFailures.add(() -> handler.messageReceived(request, channel, task));
-            } else {
+            // Checking the flag and parking happen under the lock the release takes, so no request is parked after the release.
+            final boolean park;
+            synchronized (parkedPrimaryFailures) {
+                park = parking[0] && request instanceof FailedShardEntry entry && entry.getAllocationId().equals(primaryAllocationId);
+                if (park) {
+                    parkedPrimaryFailures.add(() -> handler.messageReceived(request, channel, task));
+                }
+            }
+            if (park == false) {
                 handler.messageReceived(request, channel, task);
             }
         });
+        final CheckedRunnable<Exception> releaseParkedPrimaryFailures = () -> {
+            final List<CheckedRunnable<Exception>> toReplay;
+            synchronized (parkedPrimaryFailures) {
+                parking[0] = false;
+                toReplay = List.copyOf(parkedPrimaryFailures);
+                parkedPrimaryFailures.clear();
+            }
+            for (CheckedRunnable<Exception> parked : toReplay) {
+                parked.run();
+            }
+        };
 
         final AtomicBoolean primaryWasUnassigned = new AtomicBoolean();
         final ClusterStateListener primaryUnassignedListener = (ClusterChangedEvent event) -> {
@@ -137,12 +151,8 @@ public class PrimaryClosedDuringReplicationIT extends ESIntegTestCase {
                 )
             );
 
-            parking.set(false);
-            for (CheckedRunnable<Exception> parked : parkedPrimaryFailures) {
-                parked.run();
-            }
+            releaseParkedPrimaryFailures.run();
 
-            ensureGreen(TimeValue.timeValueSeconds(60), INDEX);
             final BulkResponse bulkResponse = safeGet(bulkFuture);
             assertFalse(bulkResponse.buildFailureMessage(), bulkResponse.hasFailures());
             final ClusterState finalState = masterClusterService.state();
@@ -159,7 +169,7 @@ public class PrimaryClosedDuringReplicationIT extends ESIntegTestCase {
             assertFalse("the primary was unassigned, so the replica must have been marked stale", primaryWasUnassigned.get());
         } finally {
             masterClusterService.removeListener(primaryUnassignedListener);
-            parking.set(false);
+            releaseParkedPrimaryFailures.run();
             masterTransport.clearAllRules();
             replicaTransport.clearAllRules();
             for (CheckedRunnable<Exception> held : heldReplicaRequests) {

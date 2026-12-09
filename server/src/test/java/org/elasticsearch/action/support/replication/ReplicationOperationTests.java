@@ -750,8 +750,8 @@ public class ReplicationOperationTests extends ESTestCase {
     }
 
     /**
-     * A primary with the given number of replicas, of which the first {@code held} never respond until the test completes their
-     * listeners.
+     * A primary with the given number of started replicas, a random {@code held} of which never respond until the test completes
+     * their listeners.
      */
     private class ReplicationScenario {
         final ShardId shardId = new ShardId("test", "_na_", 0);
@@ -799,8 +799,8 @@ public class ReplicationOperationTests extends ESTestCase {
     }
 
     /**
-     * A replica proxy that leaves requests to the held replicas unanswered, keeping their listeners for the test to complete, and
-     * records instead of asserting when a replica is failed.
+     * A replica proxy that leaves requests to the held replicas unanswered and keeps their listeners for the test to complete.
+     * It also records which replicas are failed, where the base proxy would assert.
      */
     private static class HoldingReplicaProxy extends TestReplicaProxy {
         final Set<ShardRouting> held;
