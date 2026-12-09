@@ -903,7 +903,7 @@ public class ReplicationOperationTests extends ESTestCase {
             return routing;
         }
 
-        // The Primary interface gains this method with the fix, the @Override is added then.
+        @Override
         public boolean isClosed() {
             return closed;
         }

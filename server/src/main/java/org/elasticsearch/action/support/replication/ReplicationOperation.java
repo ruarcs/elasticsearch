@@ -315,6 +315,16 @@ public class ReplicationOperation<
                         ),
                         replicaException
                     );
+                    if (primary.isClosed()) {
+                        replicationPendingActionListener.onFailure(
+                            new RetryOnPrimaryException(
+                                shard.shardId(),
+                                format("primary closed while performing [%s] on replica %s", opType, shard),
+                                replicaException
+                            )
+                        );
+                        return;
+                    }
                     // Only report "critical" exceptions - TODO: Reach out to the master node to get the latest shard state then report.
                     if (TransportActions.isShardNotAvailableException(replicaException) == false) {
                         RestStatus restStatus = ExceptionsHelper.status(replicaException);
@@ -645,6 +655,15 @@ public class ReplicationOperation<
          * @return the pending replication actions
          */
         PendingReplicationActions getPendingReplicationActions();
+
+        /**
+         * Returns true once the primary shard has been closed. A replica failure seen after that point isn't reported to the master,
+         * because the operation is never acknowledged on this path and the master promotes a copy once this primary is gone. Many such
+         * failures are the primary's own pending replication actions being cancelled as it closes.
+         *
+         * @return whether the primary shard is closed
+         */
+        boolean isClosed();
     }
 
     /**
