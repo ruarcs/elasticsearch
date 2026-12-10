@@ -657,11 +657,9 @@ public class ReplicationOperation<
         PendingReplicationActions getPendingReplicationActions();
 
         /**
-         * Returns true once the primary shard has been closed. A replica failure seen after that point isn't reported to the master,
-         * because the operation is never acknowledged on this path and the caller retries it.
-         * Many such failures are the primary's own pending replication actions being cancelled as it closes.
+         * Returns whether the primary shard has been closed.
          *
-         * @return whether the primary shard is closed
+         * @return true if the primary shard is closed
          */
         boolean isClosed();
     }
