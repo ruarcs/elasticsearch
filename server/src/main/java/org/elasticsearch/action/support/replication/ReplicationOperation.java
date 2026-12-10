@@ -658,8 +658,8 @@ public class ReplicationOperation<
 
         /**
          * Returns true once the primary shard has been closed. A replica failure seen after that point isn't reported to the master,
-         * because the operation is never acknowledged on this path and the master promotes a copy once this primary is gone. Many such
-         * failures are the primary's own pending replication actions being cancelled as it closes.
+         * because the operation is never acknowledged on this path and the caller retries it.
+         * Many such failures are the primary's own pending replication actions being cancelled as it closes.
          *
          * @return whether the primary shard is closed
          */
