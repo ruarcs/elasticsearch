@@ -418,24 +418,18 @@ public class IndexShardTests extends IndexShardTestCase {
     }
 
     /**
-     * Assert the shard is already in state CLOSED when a pending replication action is cancelled by the shard closing.
+     * Assert the shard is already in state CLOSED before the task that cancels its pending replication actions runs.
      * Replication reads the state to tell a close-caused cancel from a genuine replica failure.
      */
-    public void testPendingReplicationActionsAreCancelledAfterShardStateIsClosed() throws Exception {
+    public void testShardIsClosedBeforePendingReplicationActionsAreCancelled() throws Exception {
         final IndexShard shard = newStartedShard(true);
-        final AtomicReference<IndexShardState> stateWhenCancelled = new AtomicReference<>();
-        final AtomicReference<Exception> cancellation = new AtomicReference<>();
-        final CountDownLatch cancelled = new CountDownLatch(1);
+        final PlainActionFuture<Exception> cancellation = new PlainActionFuture<>();
         final RetryableAction<Void> action = new RetryableAction<>(
             logger,
             threadPool,
             TimeValue.timeValueMillis(1),
             TimeValue.timeValueMinutes(1),
-            ActionListener.wrap(r -> fail("the action should not complete"), e -> {
-                stateWhenCancelled.set(shard.state());
-                cancellation.set(e);
-                cancelled.countDown();
-            }),
+            ActionListener.wrap(r -> fail("the action should not complete"), cancellation::onResponse),
             EsExecutors.DIRECT_EXECUTOR_SERVICE
         ) {
             @Override
@@ -451,11 +445,16 @@ public class IndexShardTests extends IndexShardTestCase {
         shard.getPendingReplicationActions().addPendingAction(shard.routingEntry().allocationId().getId(), action);
         action.run();
 
-        closeShards(shard);
+        final AtomicReference<Runnable> closeTask = new AtomicReference<>();
+        final PlainActionFuture<Void> closed = new PlainActionFuture<>();
+        shard.close("test", false, closeTask::set, closed);
 
-        safeAwait(cancelled);
-        assertThat(stateWhenCancelled.get(), equalTo(IndexShardState.CLOSED));
-        assertThat(cancellation.get(), instanceOf(IndexShardClosedException.class));
+        assertThat(shard.state(), equalTo(IndexShardState.CLOSED));
+        assertFalse("the action should not be cancelled before the close task runs", cancellation.isDone());
+        closeTask.get().run();
+        safeGet(closed);
+        assertThat(safeGet(cancellation), instanceOf(IndexShardClosedException.class));
+        shard.store().close();
     }
 
     public void testClosesPreventsNewOperations() throws Exception {
