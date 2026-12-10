@@ -68,7 +68,10 @@ public class PrimaryClosedDuringReplicationIT extends ESIntegTestCase {
         internalCluster().startDataOnlyNodes(2);
         createIndex(INDEX, indexSettings(1, 1).build());
         final ShardId shardId = new ShardId(resolveIndex(INDEX), 0);
-        prepareIndex(INDEX).setSource("field", randomAlphaOfLength(8)).get();
+        final int warmUpDocs = between(1, 5);
+        for (int i = 0; i < warmUpDocs; i++) {
+            prepareIndex(INDEX).setSource("field", randomAlphaOfLength(8)).get();
+        }
         ensureGreen(INDEX);
 
         final ClusterService masterClusterService = internalCluster().getInstance(ClusterService.class, masterNode);
@@ -80,8 +83,9 @@ public class PrimaryClosedDuringReplicationIT extends ESIntegTestCase {
         final String primaryNode = initialState.nodes().get(primaryRouting.currentNodeId()).getName();
         final String replicaNode = initialState.nodes().get(replicaRouting.currentNodeId()).getName();
 
-        // The primary wrote the warm-up document at seq no 0, so the write below is seq no 1.
-        final long heldSeqNo = 1;
+        final int heldDocs = between(1, 5);
+        // Seq nos start at 0, so the last document of the held write is the one after all the warm-up documents.
+        final long heldSeqNo = warmUpDocs + heldDocs - 1;
 
         final Queue<CheckedRunnable<Exception>> heldReplicaRequests = new ConcurrentLinkedQueue<>();
         final CountDownLatch replicaRequestHeld = new CountDownLatch(1);
@@ -130,7 +134,11 @@ public class PrimaryClosedDuringReplicationIT extends ESIntegTestCase {
 
         try {
             final PlainActionFuture<BulkResponse> bulkFuture = new PlainActionFuture<>();
-            client().bulk(new BulkRequest().add(new IndexRequest(INDEX).source("field", randomAlphaOfLength(8))), bulkFuture);
+            final BulkRequest bulkRequest = new BulkRequest();
+            for (int i = 0; i < heldDocs; i++) {
+                bulkRequest.add(new IndexRequest(INDEX).source("field", randomAlphaOfLength(8)));
+            }
+            client().bulk(bulkRequest, bulkFuture);
             safeAwait(replicaRequestHeld);
 
             // Wait until the primary has persisted the write, so its own translog sync can't be the first thing to fail.

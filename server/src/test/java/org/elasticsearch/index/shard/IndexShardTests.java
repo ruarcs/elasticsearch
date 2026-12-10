@@ -447,7 +447,7 @@ public class IndexShardTests extends IndexShardTestCase {
 
         final AtomicReference<Runnable> closeTask = new AtomicReference<>();
         final PlainActionFuture<Void> closed = new PlainActionFuture<>();
-        shard.close("test", false, closeTask::set, closed);
+        shard.close(getTestName(), randomBoolean(), closeTask::set, closed);
 
         assertThat(shard.state(), equalTo(IndexShardState.CLOSED));
         assertFalse("the action should not be cancelled before the close task runs", cancellation.isDone());

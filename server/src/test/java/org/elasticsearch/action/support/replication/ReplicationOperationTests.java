@@ -694,6 +694,7 @@ public class ReplicationOperationTests extends ESTestCase {
      */
     public void testPrimaryClosedBeforeReplicaRequestRegisteredDoesNotFailReplica() throws Exception {
         final ReplicationScenario scenario = new ReplicationScenario(between(1, 3), 1);
+        // Registers the replication group so the close below sticks instead of the group being tracked afresh on execute.
         scenario.primary.getPendingReplicationActions();
         scenario.primary.pendingReplicationActions.close();
         scenario.primary.closed = true;
@@ -710,7 +711,12 @@ public class ReplicationOperationTests extends ESTestCase {
         final ReplicationScenario scenario = new ReplicationScenario(between(1, 3), 1);
         scenario.op.execute();
         scenario.primary.closed = true;
-        final Exception replicaFailure = new CorruptIndexException("simulated", (String) null);
+        final Exception replicaFailure = randomFrom(
+            new CorruptIndexException("simulated", (String) null),
+            new IndexShardNotStartedException(scenario.shardId, IndexShardState.RECOVERING),
+            new IndexShardClosedException(scenario.shardId),
+            new RuntimeException("simulated")
+        );
 
         scenario.replicasProxy.heldListeners.values().forEach(l -> l.onFailure(replicaFailure));
 
@@ -785,13 +791,12 @@ public class ReplicationOperationTests extends ESTestCase {
         }
 
         /**
-         * Waits for the operation to complete, then asserts no replica was reported as failed and that the operation failed with a
-         * retry-on-primary exception that may have executed on the primary and has the expected cause.
+         * Waits for the operation to fail, then asserts no replica was reported as failed and that the failure is a retry-on-primary
+         * exception that may have executed on the primary and has the expected cause.
          */
         void assertRetriedOnPrimaryWithoutFailingReplicas(Matcher<? super Throwable> expectedCause) {
-            safeAwait(l -> listener.addListener(ActionListener.running(() -> l.onResponse(null))));
-            assertThat("replicas reported as failed to the master", replicasProxy.failedReplicas, empty());
             final Exception failure = safeAwaitFailure(TestPrimary.Result.class, l -> listener.addListener(l));
+            assertThat("replicas reported as failed to the master", replicasProxy.failedReplicas, empty());
             assertThat(failure, instanceOf(ReplicationOperation.RetryOnPrimaryException.class));
             assertTrue(((ReplicationOperation.RetryOnPrimaryException) failure).possiblyExecutedOnPrimary());
             assertThat(failure.getCause(), expectedCause);
