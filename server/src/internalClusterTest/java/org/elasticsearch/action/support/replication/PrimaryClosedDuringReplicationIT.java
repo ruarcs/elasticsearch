@@ -47,7 +47,7 @@ import static org.hamcrest.Matchers.hasItem;
  * Checks that a primary which closes while a write to its replica is in flight leaves the replica in the in-sync set, so the replica
  * can be promoted and the write retried on it.
  */
-@ClusterScope(scope = Scope.TEST, numDataNodes = 0, numClientNodes = 0)
+@ClusterScope(scope = Scope.TEST, numDataNodes = 0)
 public class PrimaryClosedDuringReplicationIT extends ESIntegTestCase {
 
     @Override
