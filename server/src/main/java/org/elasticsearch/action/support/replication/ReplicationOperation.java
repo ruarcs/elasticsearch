@@ -315,6 +315,7 @@ public class ReplicationOperation<
                         ),
                         replicaException
                     );
+                    // Closing cancels in-flight replica requests, which isn't the replica's fault, so retry rather than mark it stale.
                     if (primary.isClosed()) {
                         replicationPendingActionListener.onFailure(
                             new RetryOnPrimaryException(
