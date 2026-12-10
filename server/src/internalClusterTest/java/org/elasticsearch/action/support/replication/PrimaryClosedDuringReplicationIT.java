@@ -78,7 +78,6 @@ public class PrimaryClosedDuringReplicationIT extends ESIntegTestCase {
         final ClusterState initialState = masterClusterService.state();
         final ShardRouting primaryRouting = initialState.routingTable().shardRoutingTable(shardId).primaryShard();
         final ShardRouting replicaRouting = initialState.routingTable().shardRoutingTable(shardId).replicaShards().get(0);
-        final String primaryAllocationId = primaryRouting.allocationId().getId();
         final String replicaAllocationId = replicaRouting.allocationId().getId();
         final String primaryNode = initialState.nodes().get(primaryRouting.currentNodeId()).getName();
         final String replicaNode = initialState.nodes().get(replicaRouting.currentNodeId()).getName();
@@ -87,43 +86,11 @@ public class PrimaryClosedDuringReplicationIT extends ESIntegTestCase {
         // Seq nos start at 0, so the last document of the held write is the one after all the warm-up documents.
         final long heldSeqNo = warmUpDocs + heldDocs - 1;
 
-        final Queue<CheckedRunnable<Exception>> heldReplicaRequests = new ConcurrentLinkedQueue<>();
-        final CountDownLatch replicaRequestHeld = new CountDownLatch(1);
-        final MockTransportService replicaTransport = MockTransportService.getInstance(replicaNode);
-        replicaTransport.addRequestHandlingBehavior(TransportShardBulkAction.ACTION_NAME + "[r]", (handler, request, channel, task) -> {
-            heldReplicaRequests.add(() -> handler.messageReceived(request, channel, task));
-            replicaRequestHeld.countDown();
-        });
-
-        // The primary's own shard-failed request is parked so the master sees any report about the replica first.
-        final Queue<CheckedRunnable<Exception>> parkedPrimaryFailures = new ConcurrentLinkedQueue<>();
-        final boolean[] parking = { true };
-        final MockTransportService masterTransport = MockTransportService.getInstance(masterNode);
-        masterTransport.addRequestHandlingBehavior(ShardStateAction.SHARD_FAILED_ACTION_NAME, (handler, request, channel, task) -> {
-            // Checking the flag and parking happen under the lock the release takes, so no request is parked after the release.
-            final boolean park;
-            synchronized (parkedPrimaryFailures) {
-                park = parking[0] && request instanceof FailedShardEntry entry && entry.getAllocationId().equals(primaryAllocationId);
-                if (park) {
-                    parkedPrimaryFailures.add(() -> handler.messageReceived(request, channel, task));
-                }
-            }
-            if (park == false) {
-                handler.messageReceived(request, channel, task);
-            }
-        });
-        final CheckedRunnable<Exception> releaseParkedPrimaryFailures = () -> {
-            final List<CheckedRunnable<Exception>> toReplay;
-            synchronized (parkedPrimaryFailures) {
-                parking[0] = false;
-                toReplay = List.copyOf(parkedPrimaryFailures);
-                parkedPrimaryFailures.clear();
-            }
-            for (CheckedRunnable<Exception> parked : toReplay) {
-                parked.run();
-            }
-        };
-
+        final HeldReplicaRequests heldReplicaRequests = new HeldReplicaRequests(MockTransportService.getInstance(replicaNode));
+        final ParkedPrimaryFailures parkedPrimaryFailures = new ParkedPrimaryFailures(
+            MockTransportService.getInstance(masterNode),
+            primaryRouting.allocationId().getId()
+        );
         final AtomicBoolean primaryWasUnassigned = new AtomicBoolean();
         final ClusterStateListener primaryUnassignedListener = (ClusterChangedEvent event) -> {
             if (event.state().routingTable().shardRoutingTable(shardId).primaryShard().unassigned()) {
@@ -133,60 +100,138 @@ public class PrimaryClosedDuringReplicationIT extends ESIntegTestCase {
         masterClusterService.addListener(primaryUnassignedListener);
 
         try {
-            final PlainActionFuture<BulkResponse> bulkFuture = new PlainActionFuture<>();
-            final BulkRequest bulkRequest = new BulkRequest();
-            for (int i = 0; i < heldDocs; i++) {
-                bulkRequest.add(new IndexRequest(INDEX).source("field", randomAlphaOfLength(8)));
-            }
-            client().bulk(bulkRequest, bulkFuture);
-            safeAwait(replicaRequestHeld);
+            final PlainActionFuture<BulkResponse> bulkFuture = sendBulkOfSize(heldDocs);
+            heldReplicaRequests.awaitHeld();
 
-            // Wait until the primary has persisted the write, so its own translog sync can't be the first thing to fail.
-            final IndexShard primaryShard = internalCluster().getInstance(IndicesService.class, primaryNode).getShardOrNull(shardId);
-            assertNotNull(primaryShard);
-            assertBusy(() -> assertThat(primaryShard.getLocalCheckpoint(), greaterThanOrEqualTo(heldSeqNo)));
+            final IndexShard primaryShard = awaitPrimaryHasPersisted(primaryNode, shardId, heldSeqNo);
             primaryShard.failShard("test", new IOException("simulated"));
-
-            final TransportService primaryTransportService = internalCluster().getInstance(TransportService.class, primaryNode);
-            assertBusy(
-                () -> assertFalse(
-                    "primary phase of the write is still running",
-                    primaryTransportService.getTaskManager()
-                        .getTasks()
-                        .values()
-                        .stream()
-                        .anyMatch(t -> t.getAction().equals(TransportShardBulkAction.ACTION_NAME + "[p]"))
-                )
-            );
-
-            releaseParkedPrimaryFailures.run();
+            awaitPrimaryPhaseFinished(primaryNode);
+            parkedPrimaryFailures.release();
 
             final BulkResponse bulkResponse = safeGet(bulkFuture);
             assertFalse(bulkResponse.buildFailureMessage(), bulkResponse.hasFailures());
-            final ClusterState finalState = masterClusterService.state();
-            assertThat(
-                "the former replica should have been promoted",
-                finalState.routingTable().shardRoutingTable(shardId).primaryShard().allocationId().getId(),
-                equalTo(replicaAllocationId)
-            );
-            assertThat(
-                "the replica should still be in-sync",
-                finalState.metadata().getProject().index(INDEX).inSyncAllocationIds(0),
-                hasItem(replicaAllocationId)
-            );
+            assertReplicaPromotedAndInSync(masterClusterService.state(), shardId, replicaAllocationId);
             assertFalse("the primary was unassigned, so the replica must have been marked stale", primaryWasUnassigned.get());
         } finally {
             masterClusterService.removeListener(primaryUnassignedListener);
-            releaseParkedPrimaryFailures.run();
-            masterTransport.clearAllRules();
+            parkedPrimaryFailures.release();
+            parkedPrimaryFailures.clearRules();
+            heldReplicaRequests.clearRulesAndReplay();
+        }
+    }
+
+    private static PlainActionFuture<BulkResponse> sendBulkOfSize(int docs) {
+        final PlainActionFuture<BulkResponse> bulkFuture = new PlainActionFuture<>();
+        final BulkRequest bulkRequest = new BulkRequest();
+        for (int i = 0; i < docs; i++) {
+            bulkRequest.add(new IndexRequest(INDEX).source("field", randomAlphaOfLength(8)));
+        }
+        client().bulk(bulkRequest, bulkFuture);
+        return bulkFuture;
+    }
+
+    /** Waits until the primary has persisted the write, so its own translog sync can't be the first thing to fail. */
+    private IndexShard awaitPrimaryHasPersisted(String primaryNode, ShardId shardId, long seqNo) throws Exception {
+        final IndexShard primaryShard = internalCluster().getInstance(IndicesService.class, primaryNode).getShardOrNull(shardId);
+        assertNotNull(primaryShard);
+        assertBusy(() -> assertThat(primaryShard.getLocalCheckpoint(), greaterThanOrEqualTo(seqNo)));
+        return primaryShard;
+    }
+
+    private void awaitPrimaryPhaseFinished(String primaryNode) throws Exception {
+        final TransportService primaryTransportService = internalCluster().getInstance(TransportService.class, primaryNode);
+        assertBusy(
+            () -> assertFalse(
+                "primary phase of the write is still running",
+                primaryTransportService.getTaskManager()
+                    .getTasks()
+                    .values()
+                    .stream()
+                    .anyMatch(t -> t.getAction().equals(TransportShardBulkAction.ACTION_NAME + "[p]"))
+            )
+        );
+    }
+
+    private static void assertReplicaPromotedAndInSync(ClusterState finalState, ShardId shardId, String replicaAllocationId) {
+        assertThat(
+            "the former replica should have been promoted",
+            finalState.routingTable().shardRoutingTable(shardId).primaryShard().allocationId().getId(),
+            equalTo(replicaAllocationId)
+        );
+        assertThat(
+            "the replica should still be in-sync",
+            finalState.metadata().getProject().index(INDEX).inSyncAllocationIds(0),
+            hasItem(replicaAllocationId)
+        );
+    }
+
+    /** Stashes the replica's incoming write request instead of running it, so it can be replayed once the primary has closed. */
+    private class HeldReplicaRequests {
+        private final MockTransportService replicaTransport;
+        private final Queue<CheckedRunnable<Exception>> requests = new ConcurrentLinkedQueue<>();
+        private final CountDownLatch held = new CountDownLatch(1);
+
+        HeldReplicaRequests(MockTransportService replicaTransport) {
+            this.replicaTransport = replicaTransport;
+            replicaTransport.addRequestHandlingBehavior(TransportShardBulkAction.ACTION_NAME + "[r]", (handler, request, channel, task) -> {
+                requests.add(() -> handler.messageReceived(request, channel, task));
+                held.countDown();
+            });
+        }
+
+        void awaitHeld() {
+            safeAwait(held);
+        }
+
+        void clearRulesAndReplay() {
             replicaTransport.clearAllRules();
-            for (CheckedRunnable<Exception> held : heldReplicaRequests) {
+            for (CheckedRunnable<Exception> request : requests) {
                 try {
-                    held.run();
+                    request.run();
                 } catch (Exception e) {
                     logger.debug("replaying the held replica request failed", e);
                 }
             }
+        }
+    }
+
+    /** Parks the primary's own shard-failed request on the master so the master sees any report about the replica first. */
+    private class ParkedPrimaryFailures {
+        private final MockTransportService masterTransport;
+        private final Queue<CheckedRunnable<Exception>> parked = new ConcurrentLinkedQueue<>();
+        private boolean parking = true;
+
+        ParkedPrimaryFailures(MockTransportService masterTransport, String primaryAllocationId) {
+            this.masterTransport = masterTransport;
+            masterTransport.addRequestHandlingBehavior(ShardStateAction.SHARD_FAILED_ACTION_NAME, (handler, request, channel, task) -> {
+                // Checking the flag and parking happen under the lock the release takes, so no request is parked after the release.
+                final boolean park;
+                synchronized (parked) {
+                    park = parking && request instanceof FailedShardEntry entry && entry.getAllocationId().equals(primaryAllocationId);
+                    if (park) {
+                        parked.add(() -> handler.messageReceived(request, channel, task));
+                    }
+                }
+                if (park == false) {
+                    handler.messageReceived(request, channel, task);
+                }
+            });
+        }
+
+        void release() throws Exception {
+            final List<CheckedRunnable<Exception>> toReplay;
+            synchronized (parked) {
+                parking = false;
+                toReplay = List.copyOf(parked);
+                parked.clear();
+            }
+            for (CheckedRunnable<Exception> request : toReplay) {
+                request.run();
+            }
+        }
+
+        void clearRules() {
+            masterTransport.clearAllRules();
         }
     }
 }
