@@ -240,6 +240,17 @@ public class ReplicationOperation<
         // if inSyncAllocationIds contains allocation ids of shards that don't exist in RoutingTable, mark copies as stale
         for (String allocationId : replicationGroup.getUnavailableInSyncShards()) {
             ActionListener.run(pendingActionsListener.acquire(), (staleCopyPendingActionListener) -> {
+                // A copy missing from the routing table may only be unavailable because this primary is going away, so don't mark it stale.
+                if (primary.isFailedOrClosed()) {
+                    staleCopyPendingActionListener.onFailure(
+                        new RetryOnPrimaryException(
+                            replicaRequest.shardId(),
+                            format("primary closed or failed before marking [%s] as stale", allocationId),
+                            null
+                        )
+                    );
+                    return;
+                }
                 replicasProxy.markShardCopyAsStaleIfNeeded(
                     replicaRequest.shardId(),
                     allocationId,
@@ -316,13 +327,13 @@ public class ReplicationOperation<
                         ),
                         replicaException
                     );
-                    // Closing the primary cancels in-flight replica requests, which isn't the replica's fault, so retry rather than mark it
-                    // stale.
-                    if (replicaException instanceof PrimaryClosedException) {
+                    // A primary that has closed or failed makes its in-flight replica requests fail, which isn't the replica's fault, so
+                    // retry rather than mark the replica stale.
+                    if (replicaException instanceof PrimaryClosedException || primary.isFailedOrClosed()) {
                         replicationPendingActionListener.onFailure(
                             new RetryOnPrimaryException(
                                 shard.shardId(),
-                                format("primary closed while performing [%s] on replica %s", opType, shard),
+                                format("primary closed or failed while performing [%s] on replica %s", opType, shard),
                                 replicaException
                             )
                         );
@@ -589,6 +600,13 @@ public class ReplicationOperation<
          * @param exception the exception that triggered the failure
          */
         void failShard(String message, Exception exception);
+
+        /**
+         * Returns whether the primary shard has been closed or has failed.
+         *
+         * @return true if the primary shard is closed or failed
+         */
+        boolean isFailedOrClosed();
 
         /**
          * Performs the given request on this primary. Yes, this returns as soon as it can with the request for the replicas and calls a
