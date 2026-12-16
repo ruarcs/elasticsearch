@@ -352,6 +352,11 @@ public class TransportVerifyShardBeforeCloseActionTests extends ESTestCase {
             }
 
             @Override
+            public boolean isFailedOrClosed() {
+                return false;
+            }
+
+            @Override
             public PendingReplicationActions getPendingReplicationActions() {
                 return replicationActions;
             }

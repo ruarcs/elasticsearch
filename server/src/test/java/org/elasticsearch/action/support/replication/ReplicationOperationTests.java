@@ -11,6 +11,7 @@ package org.elasticsearch.action.support.replication;
 import org.apache.logging.log4j.Logger;
 import org.apache.lucene.index.CorruptIndexException;
 import org.apache.lucene.store.AlreadyClosedException;
+import org.elasticsearch.ElasticsearchException;
 import org.elasticsearch.action.ActionListener;
 import org.elasticsearch.action.UnavailableShardsException;
 import org.elasticsearch.action.support.ActiveShardCount;
@@ -71,6 +72,7 @@ import java.util.function.Supplier;
 import static org.elasticsearch.action.support.replication.ClusterStateCreationUtils.state;
 import static org.elasticsearch.action.support.replication.ClusterStateCreationUtils.stateWithActivePrimary;
 import static org.hamcrest.Matchers.anyOf;
+import static org.hamcrest.Matchers.anything;
 import static org.hamcrest.Matchers.arrayWithSize;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
@@ -728,6 +730,52 @@ public class ReplicationOperationTests extends ESTestCase {
     }
 
     /**
+     * Assert the operation fails retryably and does not fail the replica when a replica leg fails with a generic exception and the
+     * primary has failed or closed.
+     */
+    public void testReplicaFailureOnFailedOrClosedPrimaryDoesNotFailReplica() throws Exception {
+        final ReplicationScenario scenario = new ReplicationScenario(between(1, 4), 0);
+        scenario.failingReplicas.put(randomFrom(scenario.allReplicas), new ElasticsearchException("simulated"));
+        scenario.primary.failedOrClosed = true;
+        scenario.op.execute();
+
+        scenario.assertRetriedOnPrimaryWithoutFailingReplicas(anything());
+    }
+
+    /**
+     * Assert the operation fails retryably and marks no copy as stale when the primary has failed or closed and the replication group
+     * has in-sync copies without a routing entry.
+     */
+    public void testStaleCopiesAreNotMarkedWhenPrimaryHasFailedOrClosed() throws Exception {
+        final String index = "test";
+        final ShardId shardId = new ShardId(index, "_na_", 0);
+        final ClusterState state = stateWithActivePrimary(index, true, randomInt(3));
+        final IndexMetadata indexMetadata = state.getMetadata().getProject().index(index);
+        final IndexShardRoutingTable routingTable = state.getRoutingTable().shardRoutingTable(shardId);
+        final ShardRouting primaryShard = routingTable.primaryShard();
+        final Set<String> staleAllocationIds = Sets.newHashSet(generateRandomStringArray(4, 10, false, false));
+        staleAllocationIds.add(randomAlphaOfLength(8));
+        final Set<String> trackedShards = new HashSet<>();
+        addTrackingInfo(routingTable, primaryShard, trackedShards, new HashSet<>());
+        trackedShards.addAll(staleAllocationIds);
+        final ReplicationGroup replicationGroup = new ReplicationGroup(
+            routingTable,
+            Sets.union(indexMetadata.inSyncAllocationIds(0), staleAllocationIds),
+            trackedShards,
+            0
+        );
+        final TestReplicaProxy replicasProxy = new TestReplicaProxy();
+        final TestPrimary primary = new TestPrimary(primaryShard, () -> replicationGroup, threadPool);
+        primary.failedOrClosed = true;
+        final SubscribableListener<TestPrimary.Result> listener = new SubscribableListener<>();
+        new TestReplicationOperation(new Request(shardId), primary, listener, replicasProxy, indexMetadata.primaryTerm(0)).execute();
+
+        final Exception failure = safeAwaitFailure(TestPrimary.Result.class, listener::addListener);
+        assertThat(failure, instanceOf(ReplicationOperation.RetryOnPrimaryException.class));
+        assertThat(replicasProxy.markedAsStaleCopies, empty());
+    }
+
+    /**
      * A primary with the given number of started replicas, a random {@code held} of which never respond until the test completes
      * their listeners.
      */
@@ -859,6 +907,7 @@ public class ReplicationOperationTests extends ESTestCase {
         final PendingReplicationActions pendingReplicationActions;
         final Map<String, Long> knownLocalCheckpoints = Collections.synchronizedMap(new HashMap<>());
         final Map<String, Long> knownGlobalCheckpoints = Collections.synchronizedMap(new HashMap<>());
+        volatile boolean failedOrClosed;
 
         TestPrimary(ShardRouting routing, Supplier<ReplicationGroup> replicationGroupSupplier, ThreadPool threadPool) {
             this.routing = routing;
@@ -951,6 +1000,11 @@ public class ReplicationOperationTests extends ESTestCase {
         @Override
         public ReplicationGroup getReplicationGroup() {
             return replicationGroupSupplier.get();
+        }
+
+        @Override
+        public boolean isFailedOrClosed() {
+            return failedOrClosed;
         }
 
         @Override
