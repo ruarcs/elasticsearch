@@ -1303,6 +1303,11 @@ public abstract class TransportReplicationAction<
         }
 
         @Override
+        public boolean isFailedOrClosed() {
+            return indexShard.isFailedOrClosed();
+        }
+
+        @Override
         public void failShard(String reason, Exception e) {
             try {
                 indexShard.failShard(reason, e);

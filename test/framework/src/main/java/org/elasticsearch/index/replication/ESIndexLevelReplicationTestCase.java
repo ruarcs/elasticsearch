@@ -756,6 +756,11 @@ public abstract class ESIndexLevelReplicationTestCase extends IndexShardTestCase
             }
 
             @Override
+            public boolean isFailedOrClosed() {
+                return false;
+            }
+
+            @Override
             public PendingReplicationActions getPendingReplicationActions() {
                 return getPrimaryShard().getPendingReplicationActions();
             }

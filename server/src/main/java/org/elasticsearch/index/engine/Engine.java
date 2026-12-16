@@ -226,6 +226,13 @@ public abstract class Engine implements Closeable {
         }
     }
 
+    /**
+     * Returns whether this engine has failed, which is true from the moment {@link #failEngine} records the failure.
+     */
+    public boolean isFailed() {
+        return failedEngine.get() != null;
+    }
+
     public final EngineConfig config() {
         return engineConfig;
     }

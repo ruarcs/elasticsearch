@@ -156,6 +156,11 @@ public class ReplicationGroupGlobalCheckpointRaceTests extends ESIndexLevelRepli
                     }
 
                     @Override
+                    public boolean isFailedOrClosed() {
+                        return false;
+                    }
+
+                    @Override
                     public PendingReplicationActions getPendingReplicationActions() {
                         // The primary's real PendingReplicationActions has been notified of the kick and no longer tracks the replica.
                         // Return the pre-seeded fresh instance so replica's action is not immediately canceled.

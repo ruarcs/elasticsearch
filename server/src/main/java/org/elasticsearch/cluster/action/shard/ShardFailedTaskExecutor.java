@@ -24,8 +24,10 @@ import org.elasticsearch.cluster.routing.allocation.AllocationService;
 import org.elasticsearch.cluster.routing.allocation.FailedShard;
 import org.elasticsearch.common.Priority;
 import org.elasticsearch.common.Strings;
+import org.elasticsearch.index.shard.ShardId;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -53,6 +55,7 @@ public class ShardFailedTaskExecutor implements ClusterStateTaskExecutor<ShardFa
         List<FailedShard> failedShardsToBeApplied = new ArrayList<>();
         List<ShardAllocationId> staleShardsToBeApplied = new ArrayList<>();
         final ClusterState initialState = batchExecutionContext.initialState();
+        final Set<ShardId> shardsWithFailingPrimary = shardsWithFailingPrimary(batchExecutionContext.taskContexts(), initialState);
         for (final var taskContext : batchExecutionContext.taskContexts()) {
             final var task = taskContext.getTask();
             FailedShardEntry entry = task.entry();
@@ -102,6 +105,13 @@ public class ShardFailedTaskExecutor implements ClusterStateTaskExecutor<ShardFa
                                 entry.getShardId(),
                                 "primary term [" + entry.primaryTerm + "] did not match current primary term [" + currentPrimaryTerm + "]"
                             )
+                        );
+                        continue;
+                    }
+                    if (shardsWithFailingPrimary.contains(entry.getShardId())) {
+                        logger.debug("{} failing shard failed task [{}] (the primary fails in the same batch)", entry.getShardId(), entry);
+                        taskContext.onFailure(
+                            new NoLongerPrimaryShardException(entry.getShardId(), "primary is failing in the same cluster state update")
                         );
                         continue;
                     }
@@ -156,6 +166,34 @@ public class ShardFailedTaskExecutor implements ClusterStateTaskExecutor<ShardFa
         }
 
         return maybeUpdatedState;
+    }
+
+    /**
+     * The shards whose active primary is itself being failed by an entry in this batch. A replication failure reported against such a
+     * shard was caused by the primary going away, so applying it would drop a healthy replica from the in-sync set even though that
+     * replica could be promoted. Treating the primary failure as applied first, which is a legal serial order, rejects those entries.
+     */
+    private static Set<ShardId> shardsWithFailingPrimary(List<? extends TaskContext<Task>> taskContexts, ClusterState initialState) {
+        Set<ShardId> shards = null;
+        for (final var taskContext : taskContexts) {
+            final FailedShardEntry entry = taskContext.getTask().entry();
+            if (entry.primaryTerm > 0) {
+                continue;
+            }
+            final var project = initialState.metadata().lookupProject(entry.getShardId().getIndex());
+            if (project.isEmpty()) {
+                continue;
+            }
+            final ShardRouting matched = initialState.routingTable(project.get().id())
+                .getByAllocationId(entry.getShardId(), entry.getAllocationId());
+            if (matched != null && matched.primary() && matched.active()) {
+                if (shards == null) {
+                    shards = new HashSet<>();
+                }
+                shards.add(entry.getShardId());
+            }
+        }
+        return shards == null ? Set.of() : shards;
     }
 
     // visible for testing

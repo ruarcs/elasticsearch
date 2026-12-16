@@ -11,10 +11,12 @@ package org.elasticsearch.action.support.replication;
 import org.apache.logging.log4j.Logger;
 import org.apache.lucene.index.CorruptIndexException;
 import org.apache.lucene.store.AlreadyClosedException;
+import org.elasticsearch.ElasticsearchException;
 import org.elasticsearch.action.ActionListener;
 import org.elasticsearch.action.UnavailableShardsException;
 import org.elasticsearch.action.support.ActiveShardCount;
 import org.elasticsearch.action.support.PlainActionFuture;
+import org.elasticsearch.action.support.SubscribableListener;
 import org.elasticsearch.action.support.replication.ReplicationResponse.ShardInfo;
 import org.elasticsearch.cluster.ClusterState;
 import org.elasticsearch.cluster.action.shard.NoLongerPrimaryShardException;
@@ -46,6 +48,7 @@ import org.elasticsearch.threadpool.ThreadPool;
 import org.elasticsearch.transport.ConnectTransportException;
 import org.elasticsearch.transport.RemoteTransportException;
 import org.elasticsearch.transport.SendRequestTransportException;
+import org.hamcrest.Matcher;
 import org.junit.After;
 import org.junit.Before;
 
@@ -58,6 +61,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -68,8 +72,10 @@ import java.util.function.Supplier;
 import static org.elasticsearch.action.support.replication.ClusterStateCreationUtils.state;
 import static org.elasticsearch.action.support.replication.ClusterStateCreationUtils.stateWithActivePrimary;
 import static org.hamcrest.Matchers.anyOf;
+import static org.hamcrest.Matchers.anything;
 import static org.hamcrest.Matchers.arrayWithSize;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.nullValue;
@@ -668,6 +674,186 @@ public class ReplicationOperationTests extends ESTestCase {
         assertThat(shardInfo.getSuccessful(), equalTo(1 + getExpectedReplicas(shardId, state, trackedShards).size()));
     }
 
+    /**
+     * Assert the operation fails retryably and reports no replica as failed when the primary closes and cancels its replica requests,
+     * even when other replicas succeeded.
+     */
+    public void testPrimaryCloseCancellingReplicaRequestsFailsRetryablyWithoutFailingReplicas() throws Exception {
+        final int replicas = between(1, 4);
+        final int held = between(1, replicas);
+        final ReplicationScenario scenario = new ReplicationScenario(replicas, held);
+        final boolean closedBeforeExecute = randomBoolean();
+
+        if (closedBeforeExecute) {
+            scenario.primary.pendingReplicationActions.close();
+            scenario.op.execute();
+        } else {
+            scenario.op.execute();
+            assertThat(scenario.heldListeners.keySet(), equalTo(scenario.heldReplicas));
+            scenario.primary.pendingReplicationActions.close();
+        }
+
+        scenario.assertRetriedOnPrimaryWithoutFailingReplicas(instanceOf(PendingReplicationActions.PrimaryClosedException.class));
+        if (closedBeforeExecute == false) {
+            assertThat(scenario.replicasProxy.generatedLocalCheckpoints.size(), equalTo(replicas - held));
+        }
+    }
+
+    /**
+     * Assert a replica that fails with a RetryOnPrimaryException of its own is reported as failed and the operation succeeds, because
+     * only the primary's close cancelling the request makes the operation retry.
+     */
+    public void testReplicaRetryOnPrimaryExceptionStillFailsReplica() throws Exception {
+        final ReplicationScenario scenario = new ReplicationScenario(between(1, 3), 0);
+        final ShardRouting failing = randomFrom(scenario.allReplicas);
+        scenario.failingReplicas.put(failing, new ReplicationOperation.RetryOnPrimaryException(scenario.shardId, "simulated"));
+        scenario.op.execute();
+
+        final TestPrimary.Result result = safeAwait(l -> scenario.listener.addListener(l));
+        assertThat(scenario.replicasProxy.failedReplicas, equalTo(Set.of(failing)));
+        assertThat(result.getShardInfo().getTotal(), equalTo(1 + scenario.allReplicas.size()));
+    }
+
+    /**
+     * Assert a replica that throws an IndexShardClosedException is still reported as failed and the operation succeeds when the
+     * primary is open.
+     */
+    public void testReplicaShardClosedExceptionStillFailsReplicaWhenPrimaryIsOpen() throws Exception {
+        final ReplicationScenario scenario = new ReplicationScenario(between(1, 3), 0);
+        final ShardRouting failing = randomFrom(scenario.allReplicas);
+        scenario.failingReplicas.put(failing, new IndexShardClosedException(scenario.shardId));
+        scenario.op.execute();
+
+        final TestPrimary.Result result = safeAwait(l -> scenario.listener.addListener(l));
+        assertThat(scenario.replicasProxy.failedReplicas, equalTo(Set.of(failing)));
+        assertThat(result.getShardInfo().getTotal(), equalTo(1 + scenario.allReplicas.size()));
+    }
+
+    /**
+     * Assert the operation fails retryably and does not fail the replica when a replica leg fails with a generic exception and the
+     * primary has failed or closed.
+     */
+    public void testReplicaFailureOnFailedOrClosedPrimaryDoesNotFailReplica() throws Exception {
+        final ReplicationScenario scenario = new ReplicationScenario(between(1, 4), 0);
+        scenario.failingReplicas.put(randomFrom(scenario.allReplicas), new ElasticsearchException("simulated"));
+        scenario.primary.failedOrClosed = true;
+        scenario.op.execute();
+
+        scenario.assertRetriedOnPrimaryWithoutFailingReplicas(anything());
+    }
+
+    /**
+     * Assert the operation fails retryably and marks no copy as stale when the primary has failed or closed and the replication group
+     * has in-sync copies without a routing entry.
+     */
+    public void testStaleCopiesAreNotMarkedWhenPrimaryHasFailedOrClosed() throws Exception {
+        final String index = "test";
+        final ShardId shardId = new ShardId(index, "_na_", 0);
+        final ClusterState state = stateWithActivePrimary(index, true, randomInt(3));
+        final IndexMetadata indexMetadata = state.getMetadata().getProject().index(index);
+        final IndexShardRoutingTable routingTable = state.getRoutingTable().shardRoutingTable(shardId);
+        final ShardRouting primaryShard = routingTable.primaryShard();
+        final Set<String> staleAllocationIds = Sets.newHashSet(generateRandomStringArray(4, 10, false, false));
+        staleAllocationIds.add(randomAlphaOfLength(8));
+        final Set<String> trackedShards = new HashSet<>();
+        addTrackingInfo(routingTable, primaryShard, trackedShards, new HashSet<>());
+        trackedShards.addAll(staleAllocationIds);
+        final ReplicationGroup replicationGroup = new ReplicationGroup(
+            routingTable,
+            Sets.union(indexMetadata.inSyncAllocationIds(0), staleAllocationIds),
+            trackedShards,
+            0
+        );
+        final TestReplicaProxy replicasProxy = new TestReplicaProxy();
+        final TestPrimary primary = new TestPrimary(primaryShard, () -> replicationGroup, threadPool);
+        primary.failedOrClosed = true;
+        final SubscribableListener<TestPrimary.Result> listener = new SubscribableListener<>();
+        new TestReplicationOperation(new Request(shardId), primary, listener, replicasProxy, indexMetadata.primaryTerm(0)).execute();
+
+        final Exception failure = safeAwaitFailure(TestPrimary.Result.class, listener::addListener);
+        assertThat(failure, instanceOf(ReplicationOperation.RetryOnPrimaryException.class));
+        assertThat(replicasProxy.markedAsStaleCopies, empty());
+    }
+
+    /**
+     * A primary with the given number of started replicas, a random {@code held} of which never respond until the test completes
+     * their listeners.
+     */
+    private class ReplicationScenario {
+        final ShardId shardId = new ShardId("test", "_na_", 0);
+        final Set<ShardRouting> allReplicas;
+        final Set<ShardRouting> heldReplicas = new HashSet<>();
+        final Map<ShardRouting, Exception> failingReplicas = new HashMap<>();
+        final Map<ShardRouting, ActionListener<ReplicationOperation.ReplicaResponse>> heldListeners = new ConcurrentHashMap<>();
+        final TestReplicaProxy replicasProxy;
+        final TestPrimary primary;
+        final SubscribableListener<TestPrimary.Result> listener = new SubscribableListener<>();
+        final TestReplicationOperation op;
+
+        ReplicationScenario(int replicas, int held) {
+            final ShardRoutingState[] replicaStates = new ShardRoutingState[replicas];
+            Arrays.fill(replicaStates, ShardRoutingState.STARTED);
+            final ClusterState state = state(shardId.getIndexName(), true, ShardRoutingState.STARTED, replicaStates);
+            final IndexMetadata indexMetadata = state.getMetadata().getProject().index(shardId.getIndexName());
+            final IndexShardRoutingTable routingTable = state.routingTable().shardRoutingTable(shardId);
+            final ShardRouting primaryRouting = routingTable.primaryShard();
+            final ReplicationGroup group = new ReplicationGroup(
+                routingTable,
+                indexMetadata.inSyncAllocationIds(0),
+                routingTable.getPromotableAllocationIds(),
+                0
+            );
+            allReplicas = getExpectedReplicas(shardId, state, routingTable.getPromotableAllocationIds());
+            assertThat(allReplicas.size(), equalTo(replicas));
+            heldReplicas.addAll(randomSubsetOf(held, allReplicas));
+            // Held replicas never answer, so the test decides how their requests end. Failing a replica is recorded, where the base would
+            // assert.
+            replicasProxy = new TestReplicaProxy(failingReplicas) {
+                @Override
+                public void performOn(
+                    ShardRouting replica,
+                    Request request,
+                    long primaryTerm,
+                    long globalCheckpoint,
+                    long maxSeqNoOfUpdatesOrDeletes,
+                    ActionListener<ReplicationOperation.ReplicaResponse> listener
+                ) {
+                    if (heldReplicas.contains(replica)) {
+                        heldListeners.put(replica, listener);
+                    } else {
+                        super.performOn(replica, request, primaryTerm, globalCheckpoint, maxSeqNoOfUpdatesOrDeletes, listener);
+                    }
+                }
+
+                @Override
+                public void failShardIfNeeded(
+                    ShardRouting replica,
+                    long primaryTerm,
+                    String message,
+                    Exception e,
+                    ActionListener<Void> listener
+                ) {
+                    failedReplicas.add(replica);
+                    listener.onResponse(null);
+                }
+            };
+            primary = new TestPrimary(primaryRouting, () -> group, threadPool);
+            op = new TestReplicationOperation(new Request(shardId), primary, listener, replicasProxy, indexMetadata.primaryTerm(0));
+        }
+
+        /**
+         * Waits for the operation to fail, then asserts no replica was reported as failed and that the failure is a retry-on-primary
+         * exception that may have executed on the primary and has the expected cause.
+         */
+        void assertRetriedOnPrimaryWithoutFailingReplicas(Matcher<? super Throwable> expectedCause) {
+            final Exception failure = safeAwaitFailure(TestPrimary.Result.class, l -> listener.addListener(l));
+            assertThat("replicas reported as failed to the master", replicasProxy.failedReplicas, empty());
+            assertThat(failure, instanceOf(ReplicationOperation.RetryOnPrimaryException.class));
+            assertTrue(((ReplicationOperation.RetryOnPrimaryException) failure).possiblyExecutedOnPrimary());
+            assertThat(failure.getCause(), expectedCause);
+        }
+    }
+
     private Set<ShardRouting> getExpectedReplicas(ShardId shardId, ClusterState state, Set<String> trackedShards) {
         Set<ShardRouting> expectedReplicas = new HashSet<>();
         String localNodeId = state.nodes().getLocalNodeId();
@@ -721,6 +907,7 @@ public class ReplicationOperationTests extends ESTestCase {
         final PendingReplicationActions pendingReplicationActions;
         final Map<String, Long> knownLocalCheckpoints = Collections.synchronizedMap(new HashMap<>());
         final Map<String, Long> knownGlobalCheckpoints = Collections.synchronizedMap(new HashMap<>());
+        volatile boolean failedOrClosed;
 
         TestPrimary(ShardRouting routing, Supplier<ReplicationGroup> replicationGroupSupplier, ThreadPool threadPool) {
             this.routing = routing;
@@ -813,6 +1000,11 @@ public class ReplicationOperationTests extends ESTestCase {
         @Override
         public ReplicationGroup getReplicationGroup() {
             return replicationGroupSupplier.get();
+        }
+
+        @Override
+        public boolean isFailedOrClosed() {
+            return failedOrClosed;
         }
 
         @Override

@@ -4137,6 +4137,14 @@ public class IndexShard extends AbstractIndexShardComponent implements IndicesCl
     }
 
     /**
+     * Returns whether this shard has been closed or its engine has failed. A failed engine is visible here before the shard's state or
+     * routing change, and a shard without an engine is not considered failed.
+     */
+    public boolean isFailedOrClosed() {
+        return state == IndexShardState.CLOSED || tryWithEngineOrNull(engine -> engine != null && engine.isFailed());
+    }
+
+    /**
      * Returns whether the shard is a relocated primary, i.e. not in charge anymore of replicating changes (see {@link ReplicationTracker}).
      */
     public boolean isRelocatedPrimary() {

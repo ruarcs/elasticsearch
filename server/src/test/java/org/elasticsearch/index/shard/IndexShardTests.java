@@ -314,6 +314,34 @@ public class IndexShardTests extends IndexShardTestCase {
         closeShards(shard);
     }
 
+    /**
+     * Assert a started primary is not failed or closed while healthy, and becomes failed straight after its engine fails even though
+     * the shard is still started.
+     */
+    public void testShardIsFailedOrClosedAfterEngineFailureWhileStillStarted() throws Exception {
+        allowShardFailures();
+        final IndexShard shard = newStartedShard(true);
+        assertFalse(shard.isFailedOrClosed());
+
+        shard.failShard("test engine failure", new CorruptIndexException("simulated", randomAlphaOfLength(5)));
+
+        assertThat(shard.state(), equalTo(IndexShardState.STARTED));
+        assertTrue(shard.isFailedOrClosed());
+        closeShardNoCheck(shard);
+        shard.store().close();
+    }
+
+    /**
+     * Assert a shard is failed or closed once it has been closed.
+     */
+    public void testShardIsFailedOrClosedAfterClose() throws Exception {
+        final IndexShard shard = newStartedShard(true);
+        closeShards(shard);
+
+        assertThat(shard.state(), equalTo(IndexShardState.CLOSED));
+        assertTrue(shard.isFailedOrClosed());
+    }
+
     public void testFailShard() throws Exception {
         allowShardFailures();
         IndexShard shard = newStartedShard();

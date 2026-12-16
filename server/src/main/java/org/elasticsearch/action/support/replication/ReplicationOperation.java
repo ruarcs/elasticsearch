@@ -19,6 +19,7 @@ import org.elasticsearch.action.support.ActiveShardCount;
 import org.elasticsearch.action.support.RefCountingListener;
 import org.elasticsearch.action.support.RetryableAction;
 import org.elasticsearch.action.support.TransportActions;
+import org.elasticsearch.action.support.replication.PendingReplicationActions.PrimaryClosedException;
 import org.elasticsearch.cluster.action.shard.NoLongerPrimaryShardException;
 import org.elasticsearch.cluster.routing.IndexShardRoutingTable;
 import org.elasticsearch.cluster.routing.ShardRouting;
@@ -239,6 +240,17 @@ public class ReplicationOperation<
         // if inSyncAllocationIds contains allocation ids of shards that don't exist in RoutingTable, mark copies as stale
         for (String allocationId : replicationGroup.getUnavailableInSyncShards()) {
             ActionListener.run(pendingActionsListener.acquire(), (staleCopyPendingActionListener) -> {
+                // A copy missing from the routing table may only be unavailable because this primary is going away, so don't mark it stale.
+                if (primary.isFailedOrClosed()) {
+                    staleCopyPendingActionListener.onFailure(
+                        new RetryOnPrimaryException(
+                            replicaRequest.shardId(),
+                            format("primary closed or failed before marking [%s] as stale", allocationId),
+                            null
+                        )
+                    );
+                    return;
+                }
                 replicasProxy.markShardCopyAsStaleIfNeeded(
                     replicaRequest.shardId(),
                     allocationId,
@@ -315,6 +327,18 @@ public class ReplicationOperation<
                         ),
                         replicaException
                     );
+                    // A primary that has closed or failed makes its in-flight replica requests fail, which isn't the replica's fault, so
+                    // retry rather than mark the replica stale.
+                    if (replicaException instanceof PrimaryClosedException || primary.isFailedOrClosed()) {
+                        replicationPendingActionListener.onFailure(
+                            new RetryOnPrimaryException(
+                                shard.shardId(),
+                                format("primary closed or failed while performing [%s] on replica %s", opType, shard),
+                                replicaException
+                            )
+                        );
+                        return;
+                    }
                     // Only report "critical" exceptions - TODO: Reach out to the master node to get the latest shard state then report.
                     if (TransportActions.isShardNotAvailableException(replicaException) == false) {
                         RestStatus restStatus = ExceptionsHelper.status(replicaException);
@@ -576,6 +600,13 @@ public class ReplicationOperation<
          * @param exception the exception that triggered the failure
          */
         void failShard(String message, Exception exception);
+
+        /**
+         * Returns whether the primary shard has been closed or has failed.
+         *
+         * @return true if the primary shard is closed or failed
+         */
+        boolean isFailedOrClosed();
 
         /**
          * Performs the given request on this primary. Yes, this returns as soon as it can with the request for the replicas and calls a
