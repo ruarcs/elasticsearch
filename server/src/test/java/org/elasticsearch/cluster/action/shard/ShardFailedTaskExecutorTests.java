@@ -41,6 +41,8 @@ import org.hamcrest.Matchers;
 import org.junit.Before;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.IntStream;
@@ -94,7 +96,7 @@ public class ShardFailedTaskExecutorTests extends ESAllocationTestCase {
         String reason = "test duplicate failures are okay";
         ClusterState currentState = createClusterStateWithStartedShards(reason);
         List<ShardFailedTaskExecutor.Task> tasks = createExistingShards(currentState, reason);
-        executeAndAssertSuccessful(currentState, tasks, true);
+        executeAndAssertOnlyRejectedByFailingPrimary(currentState, tasks);
     }
 
     public void testNonExistentShardsAreMarkedAsSuccessful() throws Exception {
@@ -128,6 +130,7 @@ public class ShardFailedTaskExecutorTests extends ESAllocationTestCase {
         ClusterState currentState = createClusterStateWithStartedShards(reason);
         List<ShardFailedTaskExecutor.Task> failingTasks = createExistingShards(currentState, reason);
         List<ShardFailedTaskExecutor.Task> nonExistentTasks = createNonExistentShards(currentState, reason);
+        final Set<ShardFailedTaskExecutor.Task> rejectedByFailingPrimary = tasksRejectedByFailingPrimary(currentState, failingTasks);
         ShardFailedTaskExecutor failingExecutor = new ShardFailedTaskExecutor(allocationService, null) {
             @Override
             ClusterState applyFailedShards(ClusterState currentState, List<FailedShard> failedShards, List<ShardAllocationId> staleShards) {
@@ -145,8 +148,12 @@ public class ShardFailedTaskExecutorTests extends ESAllocationTestCase {
             task -> assertThat(nonExistentTasks, hasItem(task)),
             (task, e) -> {
                 assertThat(failingTasks, hasItem(task));
-                assertThat(e, Matchers.instanceOf(RuntimeException.class));
-                assertThat(e.getMessage(), equalTo("simulated applyFailedShards failure"));
+                if (rejectedByFailingPrimary.contains(task)) {
+                    assertThat(e, Matchers.instanceOf(NoLongerPrimaryShardException.class));
+                } else {
+                    assertThat(e, Matchers.instanceOf(RuntimeException.class));
+                    assertThat(e.getMessage(), equalTo("simulated applyFailedShards failure"));
+                }
             }
         );
         assertSame(currentState, resultingState);
@@ -417,6 +424,60 @@ public class ShardFailedTaskExecutorTests extends ESAllocationTestCase {
             primary,
             state
         );
+    }
+
+    /**
+     * The tasks that report a failed replication to a copy of the only shard while another task of the batch fails its primary. They are
+     * rejected, because the primary is going away and the copy could still be promoted.
+     */
+    private static Set<ShardFailedTaskExecutor.Task> tasksRejectedByFailingPrimary(
+        ClusterState state,
+        List<ShardFailedTaskExecutor.Task> tasks
+    ) {
+        final String primaryAllocationId = state.routingTable().index(INDEX).shard(0).primaryShard().allocationId().getId();
+        final boolean primaryFails = tasks.stream()
+            .anyMatch(task -> task.entry().primaryTerm == 0L && task.entry().getAllocationId().equals(primaryAllocationId));
+        final Set<ShardFailedTaskExecutor.Task> rejected = Collections.newSetFromMap(new IdentityHashMap<>());
+        if (primaryFails) {
+            tasks.stream().filter(task -> task.entry().primaryTerm > 0L).forEach(rejected::add);
+        }
+        return rejected;
+    }
+
+    /**
+     * Executes the tasks and asserts that exactly the ones rejected because the primary fails in the same batch are rejected, that the
+     * others succeed, and that no copy they failed is still assigned.
+     */
+    private void executeAndAssertOnlyRejectedByFailingPrimary(ClusterState clusterState, List<ShardFailedTaskExecutor.Task> tasks)
+        throws Exception {
+        final Set<ShardFailedTaskExecutor.Task> expectedRejected = tasksRejectedByFailingPrimary(clusterState, tasks);
+        final Set<ShardFailedTaskExecutor.Task> rejected = Collections.newSetFromMap(new IdentityHashMap<>());
+        final List<ShardFailedTaskExecutor.Task> succeeded = new ArrayList<>();
+        final ClusterState resultingState = ClusterStateTaskExecutorUtils.executeHandlingResults(
+            clusterState,
+            executor,
+            tasks,
+            succeeded::add,
+            (task, e) -> {
+                assertThat(e, Matchers.instanceOf(NoLongerPrimaryShardException.class));
+                rejected.add(task);
+            }
+        );
+
+        assertThat(rejected, equalTo(expectedRejected));
+        assertThat(succeeded.size() + rejected.size(), equalTo(tasks.size()));
+        assertNotSame(clusterState, resultingState);
+        for (ShardRouting shard : resultingState.getRoutingTable().allShardsIterator()) {
+            if (shard.assignedToNode()) {
+                for (final var task : succeeded) {
+                    assertFalse(
+                        "task " + task + ", shard routing " + shard,
+                        task.entry().getShardId().equals(shard.shardId())
+                            && task.entry().getAllocationId().equals(shard.allocationId().getId())
+                    );
+                }
+            }
+        }
     }
 
     private ClusterState executeAndAssertSuccessful(
