@@ -219,6 +219,34 @@ public class FetchPhaseResponseChunkTests extends ESTestCase {
         }
     }
 
+    /**
+     * Assert the estimated retained size of a chunk decoded from a buffer that is larger than its content counts each source at its
+     * allocated size.
+     */
+    public void testEstimatedRetainedBytesChargesSourcesAtTheirAllocatedSize() throws IOException {
+        int numHits = between(1, 4);
+        SearchHit[] hits = new SearchHit[numHits];
+        for (int i = 0; i < numHits; i++) {
+            hits[i] = createHit(i);
+        }
+        try {
+            BytesReference serialized = serializeHits(hits);
+            long expected = decodedRetainedBytes(serialized, numHits, 1.0f);
+            long unscaledSources = 0;
+            for (SearchHit hit : hits) {
+                unscaledSources += hit.rawSourceLength();
+                expected += (long) Math.ceil(hit.rawSourceLength() * 1.25) - hit.rawSourceLength();
+            }
+            assertThat(unscaledSources, greaterThan(0L));
+
+            assertThat(decodedRetainedBytes(serialized, numHits, 1.25f), equalTo(expected));
+        } finally {
+            for (SearchHit hit : hits) {
+                hit.decRef();
+            }
+        }
+    }
+
     private SearchHit createHit(int id) {
         SearchHit hit = new SearchHit(id);
         hit.sourceRef(new BytesArray("{\"id\":" + id + "}"));
@@ -242,5 +270,28 @@ public class FetchPhaseResponseChunkTests extends ESTestCase {
     private int getIdFromSource(SearchHit hit) {
         Number id = (Number) XContentHelper.convertToMap(hit.getSourceRef(), false, XContentType.JSON).v2().get("id");
         return id.intValue();
+    }
+
+    private long decodedRetainedBytes(BytesReference serializedHits, int hitCount, float ratio) throws IOException {
+        FetchPhaseResponseChunk sent = new FetchPhaseResponseChunk(
+            TEST_SHARD_ID,
+            ReleasableBytesReference.wrap(serializedHits),
+            hitCount,
+            10,
+            0L
+        );
+        ReleasableBytesReference sentBytes = sent.toReleasableBytesReference(42L);
+        ReleasableBytesReference wire = new ReleasableBytesReference(new BytesArray(BytesReference.toBytes(sentBytes)), sentBytes, ratio);
+        try (StreamInput in = wire.streamInput()) {
+            in.readVLong();
+            FetchPhaseResponseChunk decoded = new FetchPhaseResponseChunk(in);
+            try {
+                return decoded.estimatedRetainedBytes();
+            } finally {
+                decoded.close();
+            }
+        } finally {
+            wire.decRef();
+        }
     }
 }

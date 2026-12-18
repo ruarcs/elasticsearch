@@ -119,7 +119,7 @@ public final class SearchHitRamUsageEstimator {
     }
 
     private static long estimate(SearchHit hit, Coverage coverage) {
-        long size = BASE_BYTES + (coverage.sources ? hit.rawSourceLength() : 0);
+        long size = BASE_BYTES + (coverage.sources ? hit.allocatedSourceLength() : 0);
         if (coverage.subPhaseOutput) {
             size += estimateSubPhaseOutput(hit);
         }

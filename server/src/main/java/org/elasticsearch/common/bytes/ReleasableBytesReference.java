@@ -32,6 +32,7 @@ public final class ReleasableBytesReference implements RefCounted, Releasable, B
 
     private BytesReference delegate;
     private final RefCounted refCounted;
+    private final float allocatedToLengthRatio;
 
     public static ReleasableBytesReference empty() {
         return EMPTY;
@@ -42,9 +43,30 @@ public final class ReleasableBytesReference implements RefCounted, Releasable, B
     }
 
     public ReleasableBytesReference(BytesReference delegate, RefCounted refCounted) {
+        this(delegate, refCounted, 1.0f);
+    }
+
+    /**
+     * @param allocatedToLengthRatio how many bytes the memory behind {@code delegate} occupies for each byte it holds, at least 1.0. A
+     *                               pooled network buffer is usually larger than the bytes read into it, and holders that want to charge
+     *                               what they pin read this through {@link #allocatedBytes(BytesReference)}. Slices inherit it.
+     */
+    public ReleasableBytesReference(BytesReference delegate, RefCounted refCounted, float allocatedToLengthRatio) {
         this.delegate = delegate;
         this.refCounted = refCounted;
+        this.allocatedToLengthRatio = allocatedToLengthRatio;
         assert refCounted.hasReferences();
+    }
+
+    /**
+     * The number of bytes of memory {@code reference} pins, which is its length scaled by the allocated-to-length ratio when it is a
+     * {@link ReleasableBytesReference} read off the network with the ratio enabled, and its plain length otherwise.
+     */
+    public static long allocatedBytes(BytesReference reference) {
+        if (reference instanceof ReleasableBytesReference releasable && releasable.allocatedToLengthRatio != 1.0f) {
+            return (long) Math.ceil(releasable.length() * (double) releasable.allocatedToLengthRatio);
+        }
+        return reference.length();
     }
 
     public static ReleasableBytesReference wrap(BytesReference reference) {
@@ -142,7 +164,7 @@ public final class ReleasableBytesReference implements RefCounted, Releasable, B
             return releasable.retain();
         }
         refCounted.incRef();
-        return new ReleasableBytesReference(slice, refCounted);
+        return new ReleasableBytesReference(slice, refCounted, allocatedToLengthRatio);
     }
 
     @Override
@@ -202,7 +224,7 @@ public final class ReleasableBytesReference implements RefCounted, Releasable, B
     @Override
     public ReleasableBytesReference slice(int from, int length) {
         assert hasReferences();
-        return new ReleasableBytesReference(delegate.slice(from, length), refCounted);
+        return new ReleasableBytesReference(delegate.slice(from, length), refCounted, allocatedToLengthRatio);
     }
 
     @Override

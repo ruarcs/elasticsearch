@@ -12,6 +12,7 @@ package org.elasticsearch.common.bytes;
 import org.elasticsearch.common.io.stream.BytesStreamOutput;
 import org.elasticsearch.common.io.stream.ReleasableBytesStreamOutput;
 import org.elasticsearch.common.util.ByteArray;
+import org.elasticsearch.core.RefCounted;
 import org.elasticsearch.core.Releasable;
 import org.hamcrest.Matchers;
 
@@ -149,5 +150,43 @@ public class ReleasableBytesReferenceTests extends AbstractBytesReferenceTestCas
         p1.decRef();
         p2.decRef();
         assertEquals(2, releaseCount.get());
+    }
+
+    public void testSlicesCarryTheAllocatedToLengthRatio() {
+        int length = between(1000, 2000);
+        ReleasableBytesReference reference = new ReleasableBytesReference(
+            new BytesArray(randomByteArrayOfLength(length)),
+            RefCounted.ALWAYS_REFERENCED,
+            1.25f
+        );
+        int sliceLength = 1000;
+        int sliceOffset = between(0, length - sliceLength);
+
+        assertThat(ReleasableBytesReference.allocatedBytes(reference.slice(sliceOffset, sliceLength)), equalTo(1250L));
+        try (ReleasableBytesReference retained = reference.retainedSlice(sliceOffset, sliceLength)) {
+            assertThat(ReleasableBytesReference.allocatedBytes(retained), equalTo(1250L));
+        }
+    }
+
+    /**
+     * Assert the allocated size of a very long reference is the length times the ratio computed in double precision and rounded up.
+     * Float arithmetic loses whole bytes above 16 MiB.
+     */
+    public void testAllocatedBytesOfVeryLongReferenceIsComputedInDoublePrecision() {
+        int length = between(16 * 1024 * 1024 + 1, Integer.MAX_VALUE / 2);
+        float ratio = 20480f / 16367f;
+        ReleasableBytesReference reference = new ReleasableBytesReference(
+            new ZeroBytesReference(length),
+            RefCounted.ALWAYS_REFERENCED,
+            ratio
+        );
+
+        assertThat(ReleasableBytesReference.allocatedBytes(reference), equalTo((long) Math.ceil(length * (double) ratio)));
+    }
+
+    public void testAllocatedBytesOfPlainBytesReferenceIsItsLength() {
+        BytesReference plain = new BytesArray(randomByteArrayOfLength(between(1, 1000)));
+
+        assertThat(ReleasableBytesReference.allocatedBytes(plain), equalTo((long) plain.length()));
     }
 }

@@ -15,10 +15,12 @@ import org.elasticsearch.TransportVersion;
 import org.elasticsearch.common.Strings;
 import org.elasticsearch.common.bytes.BytesArray;
 import org.elasticsearch.common.bytes.BytesReference;
+import org.elasticsearch.common.bytes.ReleasableBytesReference;
 import org.elasticsearch.common.compress.CompressorFactory;
 import org.elasticsearch.common.document.DocumentField;
 import org.elasticsearch.common.io.stream.Writeable;
 import org.elasticsearch.common.util.Maps;
+import org.elasticsearch.core.RefCounted;
 import org.elasticsearch.index.Index;
 import org.elasticsearch.index.get.GetResultTests;
 import org.elasticsearch.index.shard.ShardId;
@@ -356,6 +358,36 @@ public class SearchHitTests extends AbstractWireSerializingTestCase<SearchHit> {
             BytesReference decompressed = searchHit.getSourceRef();
             assertThat(searchHit.rawSourceLength(), equalTo(decompressed.length()));
             assertThat(decompressed.length(), not(equalTo(compressedLength)));
+        } finally {
+            searchHit.decRef();
+        }
+    }
+
+    public void testAllocatedSourceLengthScalesTheSourceByItsRatio() {
+        SearchHit searchHit = new SearchHit(0, "id");
+        try {
+            assertThat(searchHit.allocatedSourceLength(), equalTo(0L));
+            int length = between(1, 1000);
+            searchHit.sourceRef(
+                new ReleasableBytesReference(new BytesArray(randomByteArrayOfLength(length)), RefCounted.ALWAYS_REFERENCED, 1.25f)
+            );
+            assertThat(searchHit.allocatedSourceLength(), equalTo((long) Math.ceil(length * 1.25)));
+        } finally {
+            searchHit.decRef();
+        }
+    }
+
+    /**
+     * Assert a compressed source reports its length once {@link SearchHit#getSourceRef()} has replaced it with an uncompressed plain
+     * heap reference, which carries no ratio.
+     */
+    public void testAllocatedSourceLengthOfDecompressedSourceIsItsLength() throws Exception {
+        SearchHit searchHit = new SearchHit(0, "id");
+        try {
+            BytesReference compressed = CompressorFactory.COMPRESSOR.compress(new BytesArray("{\"a\":1}"));
+            searchHit.sourceRef(new ReleasableBytesReference(compressed, RefCounted.ALWAYS_REFERENCED, 1.25f));
+            BytesReference decompressed = searchHit.getSourceRef();
+            assertThat(searchHit.allocatedSourceLength(), equalTo((long) decompressed.length()));
         } finally {
             searchHit.decRef();
         }

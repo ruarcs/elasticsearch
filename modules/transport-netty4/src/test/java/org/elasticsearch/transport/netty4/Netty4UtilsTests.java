@@ -13,12 +13,14 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.CompositeByteBuf;
 import io.netty.buffer.PooledByteBufAllocator;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.embedded.EmbeddedChannel;
 
 import org.apache.lucene.util.BytesRef;
 import org.elasticsearch.common.breaker.CircuitBreaker;
 import org.elasticsearch.common.bytes.AbstractBytesReferenceTestCase;
 import org.elasticsearch.common.bytes.BytesArray;
 import org.elasticsearch.common.bytes.BytesReference;
+import org.elasticsearch.common.bytes.ReleasableBytesReference;
 import org.elasticsearch.common.bytes.ZeroBytesReference;
 import org.elasticsearch.common.io.stream.ReleasableBytesStreamOutput;
 import org.elasticsearch.common.util.BigArrays;
@@ -27,6 +29,10 @@ import org.elasticsearch.indices.breaker.NoneCircuitBreakerService;
 import org.elasticsearch.test.ESTestCase;
 
 import java.io.IOException;
+
+import static org.hamcrest.Matchers.closeTo;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.greaterThan;
 
 public class Netty4UtilsTests extends ESTestCase {
 
@@ -114,6 +120,63 @@ public class Netty4UtilsTests extends ESTestCase {
         var relBytes = Netty4Utils.toReleasableBytesReference(buf);
         buf.release();
         assertThrows(AssertionError.class, () -> relBytes.get(0));
+    }
+
+    /**
+     * Assert a pooled buffer that was shrunk by the sizer reports the pooled allocation it still pins as its allocated size.
+     */
+    public void testPooledBufferReportsItsAllocationAsAllocatedBytes() {
+        int capacity = randomFrom(20480, 65536);
+        ByteBuf buffer = PooledByteBufAllocator.DEFAULT.heapBuffer(capacity);
+        buffer.writeBytes(randomByteArrayOfLength(between(capacity / 2 + 1, capacity - 1)));
+        ReleasableBytesReference reference = Netty4Utils.toReleasableBytesReference(sizedByPipeline(buffer), true);
+        try {
+            assertThat(ReleasableBytesReference.allocatedBytes(reference), greaterThan((long) reference.length()));
+            assertThat((double) ReleasableBytesReference.allocatedBytes(reference), closeTo(capacity, 1.0));
+        } finally {
+            reference.decRef();
+        }
+    }
+
+    public void testUnpooledBufferReportsItsCapacityAsAllocatedBytes() {
+        ByteBuf buffer = Unpooled.buffer(1024);
+        buffer.writeBytes(randomByteArrayOfLength(600));
+        ReleasableBytesReference reference = Netty4Utils.toReleasableBytesReference(buffer, true);
+        try {
+            assertThat((double) ReleasableBytesReference.allocatedBytes(reference), closeTo(1024, 1.0));
+        } finally {
+            reference.decRef();
+        }
+    }
+
+    public void testAllocatedBytesIsLengthWhenChargingIsDisabled() {
+        int capacity = randomFrom(20480, 65536);
+        ByteBuf buffer = PooledByteBufAllocator.DEFAULT.heapBuffer(capacity);
+        buffer.writeBytes(randomByteArrayOfLength(between(capacity / 2 + 1, capacity - 1)));
+        ReleasableBytesReference reference = Netty4Utils.toReleasableBytesReference(sizedByPipeline(buffer), false);
+        try {
+            assertThat(ReleasableBytesReference.allocatedBytes(reference), equalTo((long) reference.length()));
+        } finally {
+            reference.decRef();
+        }
+    }
+
+    public void testAllocatedBytesOfEmptyBufferIsZero() {
+        ByteBuf buffer = PooledByteBufAllocator.DEFAULT.heapBuffer(between(1, 100));
+        ReleasableBytesReference reference = Netty4Utils.toReleasableBytesReference(buffer, true);
+        try {
+            assertThat(ReleasableBytesReference.allocatedBytes(reference), equalTo(0L));
+        } finally {
+            reference.decRef();
+        }
+    }
+
+    private static ByteBuf sizedByPipeline(ByteBuf buffer) {
+        EmbeddedChannel channel = new EmbeddedChannel(NettyByteBufSizer.INSTANCE);
+        assertTrue(channel.writeInbound(buffer));
+        ByteBuf sized = channel.readInbound();
+        assertSame(buffer, sized);
+        return sized;
     }
 
     private BytesReference getRandomizedBytesReference(int length) throws IOException {
