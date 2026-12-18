@@ -126,6 +126,7 @@ public abstract class TcpTransport extends AbstractLifecycleComponent implements
     // connections while no connect operations is going on
     private final ReadWriteLock closeLock = new ReentrantReadWriteLock();
     private volatile BoundTransportAddress boundAddress;
+    private volatile boolean chargeAllocatedBufferBytes;
 
     private final TransportHandshaker handshaker;
     private final TransportKeepAlive keepAlive;
@@ -232,6 +233,19 @@ public abstract class TcpTransport extends AbstractLifecycleComponent implements
     public void setSlowLogThreshold(TimeValue slowLogThreshold) {
         inboundHandler.setSlowLogThreshold(slowLogThreshold);
         outboundHandler.setSlowLogThreshold(slowLogThreshold);
+    }
+
+    @Override
+    public void setChargeAllocatedBufferBytes(boolean chargeAllocatedBufferBytes) {
+        this.chargeAllocatedBufferBytes = chargeAllocatedBufferBytes;
+    }
+
+    /**
+     * Whether messages read by this transport should carry the allocated-to-length ratio of their buffers.
+     * It's read once for each network read.
+     */
+    public boolean chargesAllocatedBufferBytes() {
+        return chargeAllocatedBufferBytes;
     }
 
     /**

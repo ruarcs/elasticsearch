@@ -13,6 +13,10 @@ import org.elasticsearch.common.breaker.CircuitBreaker;
 import org.elasticsearch.common.breaker.CircuitBreakingException;
 import org.elasticsearch.common.breaker.PeakRecordingCircuitBreaker;
 import org.elasticsearch.common.bytes.BytesArray;
+import org.elasticsearch.common.bytes.ReleasableBytesReference;
+import org.elasticsearch.common.io.stream.BytesStreamOutput;
+import org.elasticsearch.common.io.stream.StreamInput;
+import org.elasticsearch.core.RefCounted;
 import org.elasticsearch.core.Releasable;
 import org.elasticsearch.search.SearchHit;
 import org.elasticsearch.search.SearchHitRamUsageEstimator;
@@ -22,6 +26,7 @@ import org.elasticsearch.search.scheduling.QueryScheduler;
 import org.elasticsearch.tasks.TaskId;
 import org.elasticsearch.test.ESTestCase;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -369,6 +374,35 @@ public class FetchSearchPhaseResultsTests extends ESTestCase {
         }
     }
 
+    /**
+     * Assert hits read off a buffer larger than their content are charged for each source's allocated size, and that closing the
+     * results gives the whole charge back.
+     */
+    public void testChargeOfHitsReadOffTheWireIsTheirAllocatedSize() throws IOException {
+        CircuitBreaker breaker = requestBreaker("1gb");
+        BytesStreamOutput out = new BytesStreamOutput();
+        FetchSearchResult original = fetchResult(0, between(1, 4));
+        original.hits().writeTo(out);
+        original.decRef();
+        FetchSearchResult unscaled = readFromWire(out, 1.0f);
+        FetchSearchResult scaled = readFromWire(out, 1.25f);
+        try (FetchSearchPhaseResults results = new FetchSearchPhaseResults(1, breaker)) {
+            long expected = hitBytes(unscaled);
+            for (SearchHit hit : unscaled.hits().getHits()) {
+                expected += (long) Math.ceil(hit.rawSourceLength() * 1.25) - hit.rawSourceLength();
+            }
+
+            results.reserve(scaled);
+            assertThat(breaker.getUsed(), equalTo(expected));
+
+            results.close();
+            assertThat(breaker.getUsed(), equalTo(0L));
+        } finally {
+            unscaled.decRef();
+            scaled.decRef();
+        }
+    }
+
     private static long hitBytes(FetchSearchResult result) {
         long bytes = 0L;
         for (SearchHit hit : result.hits().getHits()) {
@@ -402,5 +436,20 @@ public class FetchSearchPhaseResultsTests extends ESTestCase {
         result.setShardIndex(shardIndex);
         result.shardResult(new SearchHits(hits, new TotalHits(numHits, TotalHits.Relation.EQUAL_TO), 1.0F), null);
         return result;
+    }
+
+    private static FetchSearchResult readFromWire(BytesStreamOutput written, float allocatedToLengthRatio) throws IOException {
+        ReleasableBytesReference wire = new ReleasableBytesReference(
+            written.copyBytes(),
+            RefCounted.ALWAYS_REFERENCED,
+            allocatedToLengthRatio
+        );
+        try (StreamInput in = wire.streamInput()) {
+            SearchHits hits = SearchHits.readFrom(in);
+            FetchSearchResult result = new FetchSearchResult();
+            result.setShardIndex(0);
+            result.shardResult(hits, null);
+            return result;
+        }
     }
 }
