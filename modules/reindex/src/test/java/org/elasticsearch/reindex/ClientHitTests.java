@@ -34,6 +34,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.hamcrest.Matchers.arrayContaining;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 
 public class ClientHitTests extends ESTestCase {
 
@@ -220,7 +221,32 @@ public class ClientHitTests extends ESTestCase {
         }
     }
 
-    private record HeldPage(PaginatedHitSource.Response page, List<ClientHit> hits, List<SearchHit> searchHits, long allocatedBytes) {
+    /**
+     * Assert a held page is charged when the allocated size of its sources reaches the memory accounting threshold, even though their
+     * length alone is below it.
+     */
+    public void testReserveHeldPageComparesAllocatedSizeWithThreshold() {
+        HeldPage held = heldPageWithRatio(1.25f);
+        CircuitBreaker breaker = newLimitedBreaker(ByteSizeValue.ofGb(1));
+        try {
+            long thresholdBytes = held.lengthBytes + 1;
+            assertThat(held.allocatedBytes, greaterThanOrEqualTo(thresholdBytes));
+
+            PaginatedHitSource.reserveHeldPage(breaker, "test", thresholdBytes, () -> null, held.page);
+            assertThat(breaker.getUsed(), equalTo(held.allocatedBytes));
+        } finally {
+            held.page.closeBodyReleasable();
+            held.releaseHits();
+        }
+    }
+
+    private record HeldPage(
+        PaginatedHitSource.Response page,
+        List<ClientHit> hits,
+        List<SearchHit> searchHits,
+        long lengthBytes,
+        long allocatedBytes
+    ) {
         void releaseHits() {
             hits.forEach(ClientHit::release);
             searchHits.forEach(SearchHit::decRef);
@@ -230,6 +256,7 @@ public class ClientHitTests extends ESTestCase {
     private static HeldPage heldPageWithRatio(float ratio) {
         List<ClientHit> hits = new ArrayList<>();
         List<SearchHit> searchHits = new ArrayList<>();
+        long lengthBytes = 0;
         long allocatedBytes = 0;
         for (int i = between(1, 4); i > 0; i--) {
             int length = between(8, 100);
@@ -241,9 +268,10 @@ public class ClientHitTests extends ESTestCase {
             SearchHit searchHit = new SearchHit(randomInt(), randomAlphaOfLength(5)).sourceRef(source);
             searchHits.add(searchHit);
             hits.add(new ClientHit(searchHit));
+            lengthBytes += length;
             allocatedBytes += (long) Math.ceil(length * (double) ratio);
         }
         PaginatedHitSource.Response page = new PaginatedHitSource.Response(false, List.of(), hits.size(), List.copyOf(hits), null);
-        return new HeldPage(page, hits, searchHits, allocatedBytes);
+        return new HeldPage(page, hits, searchHits, lengthBytes, allocatedBytes);
     }
 }
