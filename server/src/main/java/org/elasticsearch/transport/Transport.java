@@ -46,6 +46,12 @@ public interface Transport extends LifecycleComponent {
 
     default void setSlowLogThreshold(TimeValue slowLogThreshold) {}
 
+    /**
+     * Sets whether the request breaker is charged for the allocated size of each buffer read on a client channel until the buffer is
+     * released.
+     */
+    default void setChargeAllocatedBufferBytes(boolean chargeAllocatedBufferBytes) {}
+
     default boolean isSecure() {
         return false;
     }

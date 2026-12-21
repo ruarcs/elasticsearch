@@ -14,6 +14,7 @@ import org.elasticsearch.common.breaker.CircuitBreakingException;
 import org.elasticsearch.common.bytes.BytesReference;
 import org.elasticsearch.common.bytes.CompositeBytesReference;
 import org.elasticsearch.common.bytes.ReleasableBytesReference;
+import org.elasticsearch.core.AbstractRefCounted;
 import org.elasticsearch.core.Releasable;
 import org.elasticsearch.core.Releasables;
 import org.elasticsearch.tasks.TaskCancelledException;
@@ -123,6 +124,19 @@ public class InboundAggregator implements Releasable {
         }
     }
 
+    /**
+     * Whether the buffer behind every fragment is charged until it is released. A message that has an uncharged fragment, which happens
+     * when the setting was changed while it was being read, is treated as uncharged so its holders charge it in full.
+     */
+    private static boolean allBufferCharged(ReleasableBytesReference[] fragments) {
+        for (ReleasableBytesReference fragment : fragments) {
+            if (ReleasableBytesReference.isBufferCharged(fragment) == false) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public InboundMessage finishAggregation() throws IOException {
         ensureOpen();
         final ReleasableBytesReference releasableContent;
@@ -133,7 +147,11 @@ public class InboundAggregator implements Releasable {
         } else {
             final ReleasableBytesReference[] references = contentAggregation.toArray(new ReleasableBytesReference[0]);
             final BytesReference content = CompositeBytesReference.of(references);
-            releasableContent = new ReleasableBytesReference(content, () -> Releasables.close(references));
+            releasableContent = new ReleasableBytesReference(
+                content,
+                AbstractRefCounted.of(() -> Releasables.close(references)),
+                allBufferCharged(references)
+            );
         }
 
         final InboundMessage aggregated = new InboundMessage(currentHeader, releasableContent, breakerControl);

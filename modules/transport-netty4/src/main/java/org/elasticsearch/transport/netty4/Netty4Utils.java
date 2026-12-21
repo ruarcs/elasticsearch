@@ -24,6 +24,7 @@ import org.apache.lucene.util.BytesRef;
 import org.apache.lucene.util.BytesRefIterator;
 import org.elasticsearch.ExceptionsHelper;
 import org.elasticsearch.action.ActionListener;
+import org.elasticsearch.common.breaker.CircuitBreaker;
 import org.elasticsearch.common.bytes.BytesArray;
 import org.elasticsearch.common.bytes.BytesReference;
 import org.elasticsearch.common.bytes.ReleasableBytesReference;
@@ -31,6 +32,7 @@ import org.elasticsearch.common.recycler.Recycler;
 import org.elasticsearch.common.settings.Settings;
 import org.elasticsearch.common.util.concurrent.EsExecutors;
 import org.elasticsearch.core.Booleans;
+import org.elasticsearch.core.Nullable;
 import org.elasticsearch.core.RefCounted;
 import org.elasticsearch.core.SuppressForbidden;
 import org.elasticsearch.http.HttpBody;
@@ -114,6 +116,17 @@ public class Netty4Utils {
         return new ReleasableBytesReference(toBytesReference(buffer), toRefCounted(buffer));
     }
 
+    /**
+     * Like {@link #toReleasableBytesReference(ByteBuf)}, but when {@code breaker} isn't null it is charged the buffer's allocated size now,
+     * without breaking, and gets it back when the buffer is released for the last time. The result is marked as buffer charged.
+     */
+    public static ReleasableBytesReference toReleasableBytesReference(final ByteBuf buffer, @Nullable CircuitBreaker breaker) {
+        if (breaker == null) {
+            return toReleasableBytesReference(buffer);
+        }
+        return new ReleasableBytesReference(toBytesReference(buffer), new ChargedByteBufRefCounted(buffer, breaker), true);
+    }
+
     static ByteBufRefCounted toRefCounted(final ByteBuf buf) {
         return new ByteBufRefCounted(buf);
     }
@@ -151,6 +164,49 @@ public class Netty4Utils {
         @Override
         public boolean hasReferences() {
             return buffer.refCnt() > 0;
+        }
+    }
+
+    /**
+     * The reference count of a {@link ByteBuf} that holds a charge on a breaker for the memory the buffer occupies. A pooled buffer that
+     * the sizer has shrunk still occupies its pool allocation, which {@code writerIndex() + maxFastWritableBytes()} gives. The charge is
+     * made when this is created and released at most once, by whichever {@link #decRef} frees the buffer.
+     */
+    static final class ChargedByteBufRefCounted implements RefCounted {
+        private final ByteBufRefCounted delegate;
+        private final CircuitBreaker breaker;
+        private final long chargedBytes;
+        private final AtomicBoolean released = new AtomicBoolean();
+
+        ChargedByteBufRefCounted(ByteBuf buffer, CircuitBreaker breaker) {
+            this.delegate = toRefCounted(buffer);
+            this.breaker = breaker;
+            this.chargedBytes = (long) buffer.writerIndex() + buffer.maxFastWritableBytes();
+            breaker.addWithoutBreaking(chargedBytes);
+        }
+
+        @Override
+        public void incRef() {
+            delegate.incRef();
+        }
+
+        @Override
+        public boolean tryIncRef() {
+            return delegate.tryIncRef();
+        }
+
+        @Override
+        public boolean decRef() {
+            final boolean freed = delegate.decRef();
+            if (freed && released.compareAndSet(false, true)) {
+                breaker.addWithoutBreaking(-chargedBytes);
+            }
+            return freed;
+        }
+
+        @Override
+        public boolean hasReferences() {
+            return delegate.hasReferences();
         }
     }
 

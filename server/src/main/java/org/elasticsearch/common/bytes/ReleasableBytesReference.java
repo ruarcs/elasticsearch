@@ -32,6 +32,7 @@ public final class ReleasableBytesReference implements RefCounted, Releasable, B
 
     private BytesReference delegate;
     private final RefCounted refCounted;
+    private final boolean bufferCharged;
 
     public static ReleasableBytesReference empty() {
         return EMPTY;
@@ -42,9 +43,27 @@ public final class ReleasableBytesReference implements RefCounted, Releasable, B
     }
 
     public ReleasableBytesReference(BytesReference delegate, RefCounted refCounted) {
+        this(delegate, refCounted, false);
+    }
+
+    /**
+     * @param bufferCharged whether a circuit breaker charge for the whole buffer behind {@code delegate} lives and dies with
+     *                      {@code refCounted}. Holders of such a reference don't charge its bytes again, see
+     *                      {@link #isBufferCharged(BytesReference)}. Slices inherit it.
+     */
+    public ReleasableBytesReference(BytesReference delegate, RefCounted refCounted, boolean bufferCharged) {
         this.delegate = delegate;
         this.refCounted = refCounted;
+        this.bufferCharged = bufferCharged;
         assert refCounted.hasReferences();
+    }
+
+    /**
+     * Whether {@code reference} is a {@link ReleasableBytesReference} whose buffer is already charged to a circuit breaker until it is
+     * released, so a holder that keeps it alive shouldn't charge its bytes as well.
+     */
+    public static boolean isBufferCharged(BytesReference reference) {
+        return reference instanceof ReleasableBytesReference releasable && releasable.bufferCharged;
     }
 
     public static ReleasableBytesReference wrap(BytesReference reference) {
@@ -142,7 +161,7 @@ public final class ReleasableBytesReference implements RefCounted, Releasable, B
             return releasable.retain();
         }
         refCounted.incRef();
-        return new ReleasableBytesReference(slice, refCounted);
+        return new ReleasableBytesReference(slice, refCounted, bufferCharged);
     }
 
     @Override
@@ -202,7 +221,7 @@ public final class ReleasableBytesReference implements RefCounted, Releasable, B
     @Override
     public ReleasableBytesReference slice(int from, int length) {
         assert hasReferences();
-        return new ReleasableBytesReference(delegate.slice(from, length), refCounted);
+        return new ReleasableBytesReference(delegate.slice(from, length), refCounted, bufferCharged);
     }
 
     @Override
