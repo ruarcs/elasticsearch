@@ -125,7 +125,7 @@ public class Netty4Utils {
     }
 
     /**
-     * The ratio of the memory the buffer pins to the bytes it holds, at least 1.0. A pooled buffer that has been shrunk by the sizer still
+     * The ratio of the memory the buffer pins to the bytes it holds. A pooled buffer that has been shrunk by the sizer still
      * pins its pool allocation, which {@code writerIndex() + maxFastWritableBytes()} gives, and an unpooled buffer pins its capacity.
      */
     private static float allocatedToLengthRatio(ByteBuf buffer) {
@@ -134,7 +134,7 @@ public class Netty4Utils {
             return 1.0f;
         }
         final double allocated = (double) buffer.writerIndex() + buffer.maxFastWritableBytes();
-        return (float) Math.max(1.0, allocated / readableBytes);
+        return (float) (allocated / readableBytes);
     }
 
     static ByteBufRefCounted toRefCounted(final ByteBuf buf) {
