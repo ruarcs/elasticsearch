@@ -65,8 +65,9 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.greaterThan;
 
 /**
- * Reads real TLS and plain TCP traffic through {@link Netty4MessageInboundHandler} to check that the received message carries the
- * allocated to length ratio only when the transport charges allocated buffer bytes.
+ * Checks that {@link Netty4MessageInboundHandler} gives the received message the allocated to length ratio only when the transport
+ * charges allocated buffer bytes. The slice tests read real TLS traffic through client and server {@code SslHandler}s. The single buffer
+ * tests push a hand-made pooled buffer with spare capacity through the handler, so they don't show what a plain TCP read allocates.
  */
 public class Netty4MessageInboundHandlerTests extends ESTestCase {
 
