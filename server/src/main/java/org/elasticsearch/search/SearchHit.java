@@ -445,9 +445,9 @@ public final class SearchHit implements Writeable, ToXContentObject, RefCounted 
     }
 
     /**
-     * Returns the number of bytes of memory the document source pins, without decompressing or mutating the internal reference. For a
-     * source read off the network with the allocated-buffer ratio enabled this is its length scaled by that ratio, otherwise it is the
-     * same as {@link #rawSourceLength()}. Returns 0 if there is no source.
+     * Returns the number of bytes of memory the document source keeps alive, without decompressing or mutating the internal reference.
+     * For a source read off the network with the allocated-buffer ratio enabled this is its length scaled by that ratio, otherwise it is
+     * the same as {@link #rawSourceLength()}. Returns 0 if there is no source.
      */
     public long allocatedSourceLength() {
         assert hasReferences() : "SearchHit must have a live reference";

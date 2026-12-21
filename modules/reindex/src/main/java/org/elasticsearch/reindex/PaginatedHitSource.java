@@ -164,6 +164,8 @@ public abstract class PaginatedHitSource {
         for (PaginatedHitSource.Hit hit : response.getHits()) {
             BytesReference source = hit.getSource();
             if (source != null) {
+                // Charge the pooled buffer size the source keeps alive rather than its length, so a held page counts what the heap
+                // really holds, the same as the fetch path.
                 bytes += ReleasableBytesReference.allocatedBytes(source);
             }
         }

@@ -117,7 +117,7 @@ public class Netty4Utils {
     /**
      * Wrap Netty's {@link ByteBuf} into {@link ReleasableBytesReference} and delegating reference count to ByteBuf. When
      * {@code chargeAllocatedBytes} is true the result carries the ratio of the buffer's allocated size to its readable bytes, so holders
-     * can charge what the buffer pins. When it is false the ratio is exactly 1.0 and charges are by length.
+     * can charge the memory the buffer occupies. When it is false the ratio is exactly 1.0 and charges are by length.
      */
     public static ReleasableBytesReference toReleasableBytesReference(final ByteBuf buffer, boolean chargeAllocatedBytes) {
         final float ratio = chargeAllocatedBytes ? allocatedToLengthRatio(buffer) : 1.0f;
@@ -125,8 +125,9 @@ public class Netty4Utils {
     }
 
     /**
-     * The ratio of the memory the buffer pins to the bytes it holds. A pooled buffer that has been shrunk by the sizer still
-     * pins its pool allocation, which {@code writerIndex() + maxFastWritableBytes()} gives, and an unpooled buffer pins its capacity.
+     * The ratio of the memory the buffer occupies to the bytes it holds. A pooled buffer that has been shrunk by the sizer still
+     * occupies its pool allocation, which {@code writerIndex() + maxFastWritableBytes()} gives, and an unpooled buffer occupies its
+     * capacity.
      */
     private static float allocatedToLengthRatio(ByteBuf buffer) {
         final int readableBytes = buffer.readableBytes();

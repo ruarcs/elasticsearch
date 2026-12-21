@@ -48,7 +48,7 @@ public interface Transport extends LifecycleComponent {
 
     /**
      * Sets whether messages read off the network carry the ratio of their buffer's allocated size to their length, so that holders can
-     * charge circuit breakers for what the buffers pin.
+     * charge circuit breakers for the memory the buffers occupy.
      */
     default void setChargeAllocatedBufferBytes(boolean chargeAllocatedBufferBytes) {}
 

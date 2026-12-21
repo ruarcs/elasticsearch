@@ -125,8 +125,9 @@ public class InboundAggregator implements Releasable {
     }
 
     /**
-     * The ratio of the fragments' allocated bytes to their length, so a message that spans several network reads is charged for what its
-     * buffers pin as a whole. It is 1.0 when there are no bytes.
+     * The ratio of the fragments' allocated bytes to their length, so a message that spans several network reads is charged for the
+     * memory its buffers occupy as a whole. Each fragment's ratio is computed once per network read in {@code Netty4Utils}, and this
+     * method combines them as the sum of the allocated bytes over the sum of the lengths. It is 1.0 when there are no bytes.
      */
     private static float combinedAllocatedToLengthRatio(ReleasableBytesReference[] fragments) {
         long allocated = 0;

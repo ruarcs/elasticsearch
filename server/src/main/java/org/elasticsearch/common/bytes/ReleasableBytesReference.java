@@ -49,7 +49,8 @@ public final class ReleasableBytesReference implements RefCounted, Releasable, B
     /**
      * @param allocatedToLengthRatio how many bytes the memory behind {@code delegate} occupies for each byte it holds, at least 1.0. A
      *                               pooled network buffer is usually larger than the bytes read into it, and holders that want to charge
-     *                               what they pin read this through {@link #allocatedBytes(BytesReference)}. Slices inherit it.
+     *                               the memory the buffer occupies read this through {@link #allocatedBytes(BytesReference)}. Slices
+     *                               inherit it.
      */
     public ReleasableBytesReference(BytesReference delegate, RefCounted refCounted, float allocatedToLengthRatio) {
         this.delegate = delegate;
@@ -59,7 +60,7 @@ public final class ReleasableBytesReference implements RefCounted, Releasable, B
     }
 
     /**
-     * The number of bytes of memory {@code reference} pins, which is its length scaled by the allocated-to-length ratio when it is a
+     * The number of bytes of memory {@code reference} keeps alive, which is its length scaled by the allocated-to-length ratio when it is a
      * {@link ReleasableBytesReference} read off the network with the ratio enabled, and its plain length otherwise.
      */
     public static long allocatedBytes(BytesReference reference) {

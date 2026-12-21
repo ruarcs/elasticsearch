@@ -118,7 +118,7 @@ public class HierarchyCircuitBreakerService extends CircuitBreakerService {
     );
     /**
      * Whether holders of search hit sources read off the network charge the request breaker for the size of the pooled buffers the
-     * sources pin rather than for their length. The transport reads this setting, and the breaker service doesn't.
+     * sources keep alive rather than for their length.
      */
     public static final Setting<Boolean> CHARGE_ALLOCATED_BUFFER_BYTES_SETTING = Setting.boolSetting(
         "indices.breaker.request.charge_allocated_buffer_bytes",
