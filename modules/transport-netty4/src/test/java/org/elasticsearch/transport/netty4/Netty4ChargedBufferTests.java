@@ -279,24 +279,51 @@ public class Netty4ChargedBufferTests extends ESTestCase {
     }
 
     /**
-     * Assert the breaker is back at zero when the setting is turned off while a response is being read, so the first reads are charged
-     * and the rest are not.
+     * Assert every read of a response stays charged and the breaker returns to zero when the setting is turned off while the response is
+     * being read.
      */
-    public void testChargeBalancesWhenSettingIsTurnedOffMidMessage() throws Exception {
+    public void testWholeResponseStaysChargedWhenSettingIsTurnedOffMidMessage() throws Exception {
         byte[] message = serializedResponse(randomByteArrayOfLength(between(100_000, 300_000)));
-        List<Integer> chunks = chunkSizes(message.length);
-        Held off = readPlainAndRelease(message, chunks, false);
+        List<Integer> cuts = cutsOf(message.length);
+        assertLatched(message, cuts, true, between(1, cuts.size() - 1), message.length);
+    }
 
-        Client client = newClient(false, true);
-        int firstPart = between(1, message.length - 1);
-        client.feedPlain(message, 0, firstPart, chunks);
-        client.setCharging(false);
-        client.feedPlain(message, firstPart, message.length, chunks);
-        assertThat(client.messages.size(), equalTo(1));
-        assertThat(breaker.getUsed() - off.heldUsed, equalTo(client.chargedBytes));
-        client.close();
-        assertThat(breaker.getUsed(), equalTo(0L));
-        client.assertBuffersFreed();
+    /**
+     * Assert no read of a response is charged and the breaker returns to zero when the setting is turned on while the response is being
+     * read.
+     */
+    public void testWholeResponseStaysUnchargedWhenSettingIsTurnedOnMidMessage() throws Exception {
+        byte[] message = serializedResponse(randomByteArrayOfLength(between(100_000, 300_000)));
+        List<Integer> cuts = cutsOf(message.length);
+        assertLatched(message, cuts, false, between(1, cuts.size() - 1), message.length);
+    }
+
+    /**
+     * Assert a response read after the setting flipped, with the read boundary at the end of the previous response, takes the new value
+     * while the earlier response keeps the old one.
+     */
+    public void testSettingFlipTakesEffectBetweenTwoMessages() throws Exception {
+        byte[] first = serializedResponse(randomByteArrayOfLength(between(30_000, 60_000)));
+        byte[] second = serializedResponse(randomByteArrayOfLength(between(30_000, 60_000)));
+        byte[] stream = concat(first, second);
+        List<Integer> cuts = cutsOf(first.length, stream.length);
+        int flipBeforeRead = cuts.indexOf(first.length) + 1;
+        assertLatched(stream, cuts, randomBoolean(), flipBeforeRead, first.length);
+    }
+
+    /**
+     * Assert a response that starts inside a buffer read while the previous response was incomplete inherits that buffer's value, and
+     * the response after it takes the new one, when the setting flips before that buffer.
+     */
+    public void testResponseStartingInsideABufferInheritsItsValue() throws Exception {
+        byte[] first = serializedResponse(randomByteArrayOfLength(between(30_000, 60_000)));
+        byte[] second = serializedResponse(randomByteArrayOfLength(between(30_000, 60_000)));
+        byte[] third = serializedResponse(randomByteArrayOfLength(between(30_000, 60_000)));
+        byte[] stream = concat(first, second, third);
+        int secondEnd = first.length + second.length;
+        List<Integer> cuts = List.of(between(1, first.length - 1), first.length + between(1, 1000), secondEnd, stream.length);
+        int flipBeforeRead = 1;
+        assertLatched(stream, cuts, randomBoolean(), flipBeforeRead, secondEnd);
     }
 
     /**
@@ -321,6 +348,57 @@ public class Netty4ChargedBufferTests extends ESTestCase {
             client.close();
         }
         assertThat(breaker.getUsed(), equalTo(0L));
+    }
+
+    private static byte[] concat(byte[]... parts) {
+        int length = 0;
+        for (byte[] part : parts) {
+            length += part.length;
+        }
+        byte[] all = new byte[length];
+        int offset = 0;
+        for (byte[] part : parts) {
+            System.arraycopy(part, 0, all, offset, part.length);
+            offset += part.length;
+        }
+        return all;
+    }
+
+    /**
+     * Read boundaries, as the end offset of each read, that cut a stream of {@code length} bytes at random points.
+     */
+    private static List<Integer> cutsOf(int length) {
+        List<Integer> cuts = new ArrayList<>();
+        int total = 0;
+        while (true) {
+            total += between(1500, 30_000);
+            if (total >= length) {
+                break;
+            }
+            cuts.add(total);
+        }
+        cuts.add(length);
+        return cuts;
+    }
+
+    /**
+     * Read boundaries made of the given offsets, in order, with a few random ones between them.
+     */
+    private static List<Integer> cutsOf(Integer... offsets) {
+        List<Integer> cuts = new ArrayList<>();
+        int previous = 0;
+        for (int offset : offsets) {
+            for (int i = between(1, 3); i > 0 && offset - previous > 2; i--) {
+                int cut = between(previous + 1, offset - 1);
+                if (cuts.contains(cut) == false) {
+                    cuts.add(cut);
+                }
+            }
+            cuts.add(offset);
+            previous = offset;
+        }
+        Collections.sort(cuts);
+        return cuts;
     }
 
     private ByteBuf pooledBufferWithSlack() {
@@ -400,6 +478,46 @@ public class Netty4ChargedBufferTests extends ESTestCase {
     private record Held(long heldUsed, long chargedBytes, List<Long> samples) {}
 
     /**
+     * Reads {@code stream} in the reads ending at {@code cuts}, with the setting at {@code initial} and flipped to the opposite just
+     * before read {@code flipBeforeRead}, and asserts that what the breaker holds is what the same reads hold with the setting off, plus
+     * the allocated size of the reads that began before {@code freshAt} if {@code initial} is true, or of those from it on if not.
+     */
+    private void assertLatched(byte[] stream, List<Integer> cuts, boolean initial, int flipBeforeRead, int freshAt) throws Exception {
+        long offHeld = readCutsAndRelease(stream, cuts, false, -1).heldUsed;
+        Latched latched = readCutsAndRelease(stream, cuts, initial, flipBeforeRead);
+        long expectedCharge = 0;
+        int start = 0;
+        for (int i = 0; i < cuts.size(); i++) {
+            boolean charged = start < freshAt ? initial : initial == false;
+            if (charged) {
+                expectedCharge += latched.allocated.get(i);
+            }
+            start = cuts.get(i);
+        }
+        assertThat(latched.heldUsed - offHeld, equalTo(expectedCharge));
+    }
+
+    private record Latched(long heldUsed, List<Long> allocated) {}
+
+    private Latched readCutsAndRelease(byte[] stream, List<Integer> cuts, boolean initial, int flipBeforeRead) throws Exception {
+        Client client = newClient(false, initial);
+        int start = 0;
+        for (int i = 0; i < cuts.size(); i++) {
+            if (i == flipBeforeRead) {
+                client.setCharging(initial == false);
+            }
+            client.feedPlain(stream, start, cuts.get(i), List.of(cuts.get(i) - start));
+            start = cuts.get(i);
+        }
+        long heldUsed = breaker.getUsed();
+        List<Long> allocated = new ArrayList<>(client.allocatedPerRead);
+        client.close();
+        assertThat(breaker.getUsed(), equalTo(0L));
+        client.assertBuffersFreed();
+        return new Latched(heldUsed, allocated);
+    }
+
+    /**
      * Reads the whole message over a plain channel in the given reads, records what the breaker holds once the response is held, and then
      * closes everything and checks the breaker is back at zero.
      */
@@ -441,6 +559,7 @@ public class Netty4ChargedBufferTests extends ESTestCase {
         private final List<InboundMessage> messages = new ArrayList<>();
         private final List<ByteBuf> buffersReadByHandler = new ArrayList<>();
         private final List<Long> samples = new ArrayList<>();
+        private final List<Long> allocatedPerRead = new ArrayList<>();
         private boolean charging;
         private long chargedBytes;
 
@@ -477,6 +596,7 @@ public class Netty4ChargedBufferTests extends ESTestCase {
                 public void channelRead(ChannelHandlerContext ctx, Object msg) {
                     ByteBuf buffer = (ByteBuf) msg;
                     buffersReadByHandler.add(buffer);
+                    allocatedPerRead.add(allocatedSize(buffer));
                     if (charging) {
                         chargedBytes += allocatedSize(buffer);
                     }
@@ -502,7 +622,7 @@ public class Netty4ChargedBufferTests extends ESTestCase {
                 int chunkIndex = 0;
                 while (offset < to) {
                     int size = Math.min(chunks.get(chunkIndex++ % chunks.size()), to - offset);
-                    ByteBuf buffer = allocator.heapBuffer(64 * 1024);
+                    ByteBuf buffer = allocator.heapBuffer(Math.max(64 * 1024, size));
                     buffer.writeBytes(bytes, offset, size);
                     channel.writeInbound(buffer);
                     offset += size;
@@ -621,6 +741,11 @@ public class Netty4ChargedBufferTests extends ESTestCase {
         @Override
         public void handleBytes(TcpChannel channel, ReleasableBytesReference reference) {
             received.set(reference);
+        }
+
+        @Override
+        public boolean isMidMessage() {
+            return false;
         }
     }
 }
