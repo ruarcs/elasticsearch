@@ -208,7 +208,7 @@ public class ClientHitTests extends ESTestCase {
 
     /** Assert a held page is charged the allocated size of its sources and gives it all back when its body is released. */
     public void testReserveHeldPageChargesSourcesAtTheirAllocatedSize() {
-        HeldPage held = heldPageWithRatio(1.25f);
+        HeldPage held = heldPageWithRatio(randomFloatBetween(1.0f, 2.0f, true));
         CircuitBreaker breaker = newLimitedBreaker(ByteSizeValue.ofGb(1));
         try {
             PaginatedHitSource.reserveHeldPage(breaker, "test", 0, () -> null, held.page);
@@ -226,7 +226,7 @@ public class ClientHitTests extends ESTestCase {
      * length alone is below it.
      */
     public void testReserveHeldPageComparesAllocatedSizeWithThreshold() {
-        HeldPage held = heldPageWithRatio(1.25f);
+        HeldPage held = heldPageWithRatio(randomFloatBetween(1.25f, 2.0f, true));
         CircuitBreaker breaker = newLimitedBreaker(ByteSizeValue.ofGb(1));
         try {
             long thresholdBytes = held.lengthBytes + 1;

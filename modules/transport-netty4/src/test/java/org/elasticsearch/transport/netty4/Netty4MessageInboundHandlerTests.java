@@ -64,6 +64,12 @@ import static org.hamcrest.Matchers.closeTo;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.greaterThan;
 
+/**
+ * Reads real TLS and plain TCP traffic through {@link Netty4MessageInboundHandler} to check that the received message carries the
+ * allocated to length ratio only when the transport charges allocated buffer bytes. The testnode.crt and testnode.pem resources are
+ * copies of the ones in libs/ssl-config, and their certificate expired long ago, which is harmless because the client uses
+ * {@link InsecureTrustManagerFactory}.
+ */
 public class Netty4MessageInboundHandlerTests extends ESTestCase {
 
     private ThreadPool threadPool;

@@ -358,9 +358,6 @@ public class InboundAggregatorTests extends ESTestCase {
         assertThat(allocatedBytesOfSliceOfTwoFragments(offset, sliceLength), equalTo((long) sliceLength));
     }
 
-    /**
-     * Assert a slice that spans two fragments is charged at the combined ratio of the whole message.
-     */
     public void testSliceSpanningTwoFragmentsUsesTheCombinedRatio() throws IOException {
         final int offset = between(0, 16366);
         final int sliceLength = between(16367 - offset + 1, 20367 - offset);
