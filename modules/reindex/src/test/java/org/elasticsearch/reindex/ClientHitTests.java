@@ -206,7 +206,9 @@ public class ClientHitTests extends ESTestCase {
         }
     }
 
-    /** Assert a held page is charged the allocated size of its sources and gives it all back when its body is released. */
+    /**
+     * Assert a held page is charged the allocated size of its sources and gives it all back when its body is released.
+     */
     public void testReserveHeldPageChargesSourcesAtTheirAllocatedSize() {
         HeldPage held = heldPageWithRatio(randomFloatBetween(1.0f, 2.0f, true));
         CircuitBreaker breaker = newLimitedBreaker(ByteSizeValue.ofGb(1));

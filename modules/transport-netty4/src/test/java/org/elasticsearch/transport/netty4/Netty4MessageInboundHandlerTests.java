@@ -66,9 +66,7 @@ import static org.hamcrest.Matchers.greaterThan;
 
 /**
  * Reads real TLS and plain TCP traffic through {@link Netty4MessageInboundHandler} to check that the received message carries the
- * allocated to length ratio only when the transport charges allocated buffer bytes. The testnode.crt and testnode.pem resources are
- * copies of the ones in libs/ssl-config, and their certificate expired long ago, which is harmless because the client uses
- * {@link InsecureTrustManagerFactory}.
+ * allocated to length ratio only when the transport charges allocated buffer bytes.
  */
 public class Netty4MessageInboundHandlerTests extends ESTestCase {
 
@@ -84,10 +82,6 @@ public class Netty4MessageInboundHandlerTests extends ESTestCase {
         terminate(threadPool);
     }
 
-    /**
-     * Assert a buffer with spare capacity reaches the pipeline with an allocated size above its length when the transport charges
-     * allocated bytes.
-     */
     public void testBufferReachesThePipelineAtItsAllocatedSizeWhenTransportChargesAllocatedBytes() throws Exception {
         ReleasableBytesReference received = readOneBuffer(true);
         try {
@@ -106,11 +100,7 @@ public class Netty4MessageInboundHandlerTests extends ESTestCase {
         }
     }
 
-    /**
-     * Assert a slice held from a message that arrived over TLS is charged about a quarter more than its length when the transport
-     * charges allocated bytes. Each 16 KB TLS record is decrypted into a pooled buffer that the pool rounds up to a 20 KB allocation.
-     */
-    public void testSliceOfMessageReadOverTlsIsChargedForTheBuffersItPinsWhenTransportChargesAllocatedBytes() throws Exception {
+    public void testSliceOfMessageReadOverTlsIsChargedForTheBuffersItOccupiesWhenTransportChargesAllocatedBytes() throws Exception {
         HeldSlice held = readSliceOverTls(true);
         try {
             assertThat(held.decryptedBuffers.size(), greaterThan(1));
@@ -124,10 +114,6 @@ public class Netty4MessageInboundHandlerTests extends ESTestCase {
         }
     }
 
-    /**
-     * Assert a slice held from a message that arrived over TLS is charged exactly its length when the transport does not charge
-     * allocated bytes.
-     */
     public void testSliceOfMessageReadOverTlsIsChargedItsLengthWhenTransportDoesNotChargeAllocatedBytes() throws Exception {
         HeldSlice held = readSliceOverTls(false);
         try {
