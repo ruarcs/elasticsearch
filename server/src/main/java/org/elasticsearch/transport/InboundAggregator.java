@@ -14,6 +14,7 @@ import org.elasticsearch.common.breaker.CircuitBreakingException;
 import org.elasticsearch.common.bytes.BytesReference;
 import org.elasticsearch.common.bytes.CompositeBytesReference;
 import org.elasticsearch.common.bytes.ReleasableBytesReference;
+import org.elasticsearch.core.AbstractRefCounted;
 import org.elasticsearch.core.Releasable;
 import org.elasticsearch.core.Releasables;
 import org.elasticsearch.tasks.TaskCancelledException;
@@ -123,6 +124,21 @@ public class InboundAggregator implements Releasable {
         }
     }
 
+    /**
+     * The ratio of the fragments' allocated bytes to their length, so a message that spans several network reads is charged for the
+     * memory its buffers occupy as a whole. Each fragment's ratio is computed once per network read in {@code Netty4Utils}, and this
+     * method combines them as the sum of the allocated bytes over the sum of the lengths. It is 1.0 when there are no bytes.
+     */
+    private static float combinedAllocatedToLengthRatio(ReleasableBytesReference[] fragments) {
+        long allocated = 0;
+        long length = 0;
+        for (ReleasableBytesReference fragment : fragments) {
+            allocated += ReleasableBytesReference.allocatedBytes(fragment);
+            length += fragment.length();
+        }
+        return length == 0 ? 1.0f : (float) (allocated / (double) length);
+    }
+
     public InboundMessage finishAggregation() throws IOException {
         ensureOpen();
         final ReleasableBytesReference releasableContent;
@@ -133,7 +149,11 @@ public class InboundAggregator implements Releasable {
         } else {
             final ReleasableBytesReference[] references = contentAggregation.toArray(new ReleasableBytesReference[0]);
             final BytesReference content = CompositeBytesReference.of(references);
-            releasableContent = new ReleasableBytesReference(content, () -> Releasables.close(references));
+            releasableContent = new ReleasableBytesReference(
+                content,
+                AbstractRefCounted.of(() -> Releasables.closeExpectNoException(references)),
+                combinedAllocatedToLengthRatio(references)
+            );
         }
 
         final InboundMessage aggregated = new InboundMessage(currentHeader, releasableContent, breakerControl);

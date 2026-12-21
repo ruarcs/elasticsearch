@@ -21,6 +21,7 @@ import org.elasticsearch.common.io.stream.StreamInput;
 import org.elasticsearch.common.settings.Settings;
 import org.elasticsearch.common.unit.ByteSizeValue;
 import org.elasticsearch.common.util.concurrent.ThreadContext;
+import org.elasticsearch.core.RefCounted;
 import org.elasticsearch.core.Releasable;
 import org.elasticsearch.core.Tuple;
 import org.elasticsearch.tasks.TaskCancelledException;
@@ -41,6 +42,7 @@ import static org.elasticsearch.common.bytes.ReleasableBytesReferenceStreamInput
 import static org.hamcrest.CoreMatchers.equalTo;
 import static org.hamcrest.CoreMatchers.instanceOf;
 import static org.hamcrest.CoreMatchers.notNullValue;
+import static org.hamcrest.Matchers.closeTo;
 import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.lessThanOrEqualTo;
 
@@ -324,6 +326,43 @@ public class InboundAggregatorTests extends ESTestCase {
 
         aggregated.close();
         assertThat(limitedBreaker.getUsed(), equalTo(0L));
+    }
+
+    public void testAggregatedMessageCarriesTheCombinedAllocatedSize() throws IOException {
+        startAggregating(false, between(1, 1000));
+        final ReleasableBytesReference wide = fragmentWithRatio(16367, 1.25f);
+        final ReleasableBytesReference tight = fragment(4000);
+        // ceil(16367 * 1.25) + 4000
+        final long expectedAllocated = 20459 + 4000;
+        aggregator.aggregate(wide);
+        aggregator.aggregate(tight);
+
+        final InboundMessage aggregated = aggregator.finishAggregation();
+        try (ReleasableBytesReference content = aggregated.openOrGetStreamInput().readReleasableBytesReference(16367 + 4000)) {
+            assertThat((double) ReleasableBytesReference.allocatedBytes(content), closeTo(expectedAllocated, 2.0));
+        }
+        aggregated.close();
+        wide.close();
+        tight.close();
+    }
+
+    public void testSliceInsideFirstFragmentUsesThatFragmentsRatio() throws IOException {
+        final int sliceLength = between(1, 16367);
+        final int offset = between(0, 16367 - sliceLength);
+        assertThat(allocatedBytesOfSliceOfTwoFragments(offset, sliceLength), equalTo((long) Math.ceil(sliceLength * 1.25)));
+    }
+
+    public void testSliceInsideSecondFragmentUsesThatFragmentsRatio() throws IOException {
+        final int sliceLength = between(1, 4000);
+        final int offset = 16367 + between(0, 4000 - sliceLength);
+        assertThat(allocatedBytesOfSliceOfTwoFragments(offset, sliceLength), equalTo((long) sliceLength));
+    }
+
+    public void testSliceSpanningTwoFragmentsUsesTheCombinedRatio() throws IOException {
+        final int offset = between(0, 16366);
+        final int sliceLength = between(16367 - offset + 1, 20367 - offset);
+        // The combined ratio is (ceil(16367 * 1.25) + 4000) / (16367 + 4000)
+        assertThat((double) allocatedBytesOfSliceOfTwoFragments(offset, sliceLength), closeTo(sliceLength * 24459.0 / 20367.0, 2.0));
     }
 
     public void testBreakerTripsPartWayThroughReadingAndReleasesWhatWasBuffered() throws IOException {
@@ -731,5 +770,33 @@ public class InboundAggregatorTests extends ESTestCase {
         public TransportResponse read(StreamInput in) {
             throw new AssertionError("not used by the aggregator");
         }
+    }
+
+    /**
+     * Aggregates a 16367-byte fragment at ratio 1.25 followed by a 4000-byte fragment at ratio 1.0 and returns the allocated size of
+     * the retained slice of the aggregated content that starts at {@code offset}.
+     */
+    private long allocatedBytesOfSliceOfTwoFragments(int offset, int sliceLength) throws IOException {
+        startAggregating(false, between(1, 1000));
+        final ReleasableBytesReference wide = fragmentWithRatio(16367, 1.25f);
+        final ReleasableBytesReference tight = fragment(4000);
+        aggregator.aggregate(wide);
+        aggregator.aggregate(tight);
+        final InboundMessage aggregated = aggregator.finishAggregation();
+        try {
+            StreamInput in = aggregated.openOrGetStreamInput();
+            in.skipNBytes(offset);
+            try (ReleasableBytesReference slice = in.readReleasableBytesReference(sliceLength)) {
+                return ReleasableBytesReference.allocatedBytes(slice);
+            }
+        } finally {
+            aggregated.close();
+            wide.close();
+            tight.close();
+        }
+    }
+
+    private static ReleasableBytesReference fragmentWithRatio(int length, float ratio) {
+        return new ReleasableBytesReference(new BytesArray(randomByteArrayOfLength(length)), RefCounted.ALWAYS_REFERENCED, ratio);
     }
 }

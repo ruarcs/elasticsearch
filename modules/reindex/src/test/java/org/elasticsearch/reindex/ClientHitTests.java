@@ -12,8 +12,10 @@ package org.elasticsearch.reindex;
 import org.elasticsearch.common.breaker.CircuitBreaker;
 import org.elasticsearch.common.bytes.BytesArray;
 import org.elasticsearch.common.bytes.BytesReference;
+import org.elasticsearch.common.bytes.ReleasableBytesReference;
 import org.elasticsearch.common.document.DocumentField;
 import org.elasticsearch.common.unit.ByteSizeValue;
+import org.elasticsearch.core.RefCounted;
 import org.elasticsearch.index.Index;
 import org.elasticsearch.index.SliceIndexing;
 import org.elasticsearch.index.mapper.RoutingFieldMapper;
@@ -25,12 +27,14 @@ import org.elasticsearch.search.SearchShardTarget;
 import org.elasticsearch.test.ESTestCase;
 import org.elasticsearch.xcontent.XContentType;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.hamcrest.Matchers.arrayContaining;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 
 public class ClientHitTests extends ESTestCase {
 
@@ -200,5 +204,76 @@ public class ClientHitTests extends ESTestCase {
             hit.release();
             searchHit.decRef();
         }
+    }
+
+    /**
+     * Assert a held page is charged the allocated size of its sources and gives it all back when its body is released.
+     */
+    public void testReserveHeldPageChargesSourcesAtTheirAllocatedSize() {
+        HeldPage held = heldPageWithRatio(randomFloatBetween(1.0f, 2.0f, true));
+        CircuitBreaker breaker = newLimitedBreaker(ByteSizeValue.ofGb(1));
+        try {
+            PaginatedHitSource.reserveHeldPage(breaker, "test", 0, () -> null, held.page);
+            assertThat(breaker.getUsed(), equalTo(held.allocatedBytes));
+
+            held.page.closeBodyReleasable();
+            assertThat(breaker.getUsed(), equalTo(0L));
+        } finally {
+            held.releaseHits();
+        }
+    }
+
+    /**
+     * Assert a held page is charged when the allocated size of its sources reaches the memory accounting threshold, even though their
+     * length alone is below it.
+     */
+    public void testReserveHeldPageComparesAllocatedSizeWithThreshold() {
+        HeldPage held = heldPageWithRatio(randomFloatBetween(1.25f, 2.0f, true));
+        CircuitBreaker breaker = newLimitedBreaker(ByteSizeValue.ofGb(1));
+        try {
+            long thresholdBytes = held.lengthBytes + 1;
+            assertThat(held.allocatedBytes, greaterThanOrEqualTo(thresholdBytes));
+
+            PaginatedHitSource.reserveHeldPage(breaker, "test", thresholdBytes, () -> null, held.page);
+            assertThat(breaker.getUsed(), equalTo(held.allocatedBytes));
+        } finally {
+            held.page.closeBodyReleasable();
+            held.releaseHits();
+        }
+    }
+
+    private record HeldPage(
+        PaginatedHitSource.Response page,
+        List<ClientHit> hits,
+        List<SearchHit> searchHits,
+        long lengthBytes,
+        long allocatedBytes
+    ) {
+        void releaseHits() {
+            hits.forEach(ClientHit::release);
+            searchHits.forEach(SearchHit::decRef);
+        }
+    }
+
+    private static HeldPage heldPageWithRatio(float ratio) {
+        List<ClientHit> hits = new ArrayList<>();
+        List<SearchHit> searchHits = new ArrayList<>();
+        long lengthBytes = 0;
+        long allocatedBytes = 0;
+        for (int i = between(1, 4); i > 0; i--) {
+            int length = between(8, 100);
+            BytesReference source = new ReleasableBytesReference(
+                new BytesArray("{\"f\":\"" + randomAlphaOfLength(length - 8) + "\"}"),
+                RefCounted.ALWAYS_REFERENCED,
+                ratio
+            );
+            SearchHit searchHit = new SearchHit(randomInt(), randomAlphaOfLength(5)).sourceRef(source);
+            searchHits.add(searchHit);
+            hits.add(new ClientHit(searchHit));
+            lengthBytes += length;
+            allocatedBytes += (long) Math.ceil(length * (double) ratio);
+        }
+        PaginatedHitSource.Response page = new PaginatedHitSource.Response(false, List.of(), hits.size(), List.copyOf(hits), null);
+        return new HeldPage(page, hits, searchHits, lengthBytes, allocatedBytes);
     }
 }

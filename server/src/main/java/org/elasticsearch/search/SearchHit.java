@@ -14,6 +14,7 @@ import org.elasticsearch.ElasticsearchParseException;
 import org.elasticsearch.TransportVersion;
 import org.elasticsearch.common.Strings;
 import org.elasticsearch.common.bytes.BytesReference;
+import org.elasticsearch.common.bytes.ReleasableBytesReference;
 import org.elasticsearch.common.compress.CompressorFactory;
 import org.elasticsearch.common.document.DocumentField;
 import org.elasticsearch.common.io.stream.StreamInput;
@@ -441,6 +442,16 @@ public final class SearchHit implements Writeable, ToXContentObject, RefCounted 
     public int rawSourceLength() {
         assert hasReferences() : "SearchHit must have a live reference";
         return source == null ? 0 : source.length();
+    }
+
+    /**
+     * Returns the number of bytes of memory the document source keeps alive, without decompressing or mutating the internal reference.
+     * For a source read off the network with the allocated-buffer ratio enabled this is its length scaled by that ratio, otherwise it is
+     * the same as {@link #rawSourceLength()}. Returns 0 if there is no source.
+     */
+    public long allocatedSourceLength() {
+        assert hasReferences() : "SearchHit must have a live reference";
+        return source == null ? 0 : ReleasableBytesReference.allocatedBytes(source);
     }
 
     /**

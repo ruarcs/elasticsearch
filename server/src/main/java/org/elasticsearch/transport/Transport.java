@@ -46,6 +46,12 @@ public interface Transport extends LifecycleComponent {
 
     default void setSlowLogThreshold(TimeValue slowLogThreshold) {}
 
+    /**
+     * Sets whether messages read off the network carry the ratio of their buffer's allocated size to their length, so that holders can
+     * charge circuit breakers for the memory the buffers occupy.
+     */
+    default void setChargeAllocatedBufferBytes(boolean chargeAllocatedBufferBytes) {}
+
     default boolean isSecure() {
         return false;
     }
