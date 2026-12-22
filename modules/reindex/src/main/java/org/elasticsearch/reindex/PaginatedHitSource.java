@@ -148,10 +148,9 @@ public abstract class PaginatedHitSource {
      * Charges a local page's source bytes to {@code breaker} until the action releases the page, since its hits pin the transport
      * buffers past the search-side charges. Like {@code RemoteParseContext} for remote. Pages below {@code thresholdBytes} aren't
      * charged, so a very high {@code cluster.reindex.memory_accounting_threshold} turns this off. If the coordinator already charged
-     * the hits ({@code fetch[coordinator]}), that charge is taken over instead of charging them again. Only the bytes of a source that lie
-     * outside network buffers already charged are added here, so a fully charged source adds nothing and a partly charged one adds
-     * the rest. A page with any charged bytes still takes over the coordinator's charge, even below
-     * {@code cluster.reindex.memory_accounting_threshold}, because that charge is what keeps the hit overhead held with the page.
+     * the hits ({@code fetch[coordinator]}), that charge is taken over instead of charging them again. Whether a page is charged
+     * depends on the full length of its sources, but only the bytes that lie outside network buffers already charged are added to
+     * the breaker, so a page read entirely into charged buffers adds nothing and only takes over the coordinator's charge.
      *
      * @throws CircuitBreakingException if the page does not fit, after releasing the hits
      */
@@ -162,27 +161,24 @@ public abstract class PaginatedHitSource {
         Supplier<Releasable> coordinatorCharge,
         PaginatedHitSource.Response response
     ) {
-        long bytes = 0;
-        boolean anyBufferCharged = false;
+        long sourceBytes = 0;
+        long unchargedBytes = 0;
         for (PaginatedHitSource.Hit hit : response.getHits()) {
             BytesReference source = hit.getSource();
-            if (source == null) {
-                continue;
+            if (source != null) {
+                sourceBytes += source.length();
+                unchargedBytes += source.unchargedBytes();
             }
-            final long unchargedBytes = source.unchargedBytes();
-            anyBufferCharged |= unchargedBytes < source.length();
-            bytes += unchargedBytes;
         }
-        final boolean addsCharge = bytes != 0 && bytes >= thresholdBytes;
-        if (addsCharge == false && anyBufferCharged == false) {
+        if (sourceBytes == 0 || sourceBytes < thresholdBytes) {
             return;
         }
         Releasable reservation = coordinatorCharge.get();
         if (reservation == null) {
-            if (addsCharge == false) {
+            if (unchargedBytes == 0) {
                 return;
             }
-            reservation = reserveOnBreaker(breaker, label, bytes, response);
+            reservation = reserveOnBreaker(breaker, label, unchargedBytes, response);
         }
         response.setBodyReleasable(reservation);
     }

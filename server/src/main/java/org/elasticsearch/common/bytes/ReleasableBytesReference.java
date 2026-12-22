@@ -42,10 +42,6 @@ public final class ReleasableBytesReference implements RefCounted, Releasable, B
         this(delegate, new RefCountedReleasable(releasable));
     }
 
-    public ReleasableBytesReference(BytesReference delegate, Releasable releasable, boolean bufferCharged) {
-        this(delegate, new RefCountedReleasable(releasable), bufferCharged);
-    }
-
     public ReleasableBytesReference(BytesReference delegate, RefCounted refCounted) {
         this(delegate, refCounted, false);
     }
