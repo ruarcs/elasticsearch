@@ -11,7 +11,6 @@ import org.elasticsearch.common.breaker.CircuitBreaker;
 import org.elasticsearch.common.breaker.CircuitBreakingException;
 import org.elasticsearch.common.settings.ClusterSettings;
 import org.elasticsearch.common.settings.Settings;
-import org.elasticsearch.core.Assertions;
 import org.elasticsearch.index.reindex.BulkByPaginatedSearchResponse;
 import org.elasticsearch.index.reindex.ReindexRequestBuilder;
 import org.elasticsearch.indices.breaker.CircuitBreakerService;
@@ -30,8 +29,7 @@ import static org.elasticsearch.test.hamcrest.ElasticsearchAssertions.assertAcke
 
 /**
  * Runs a reindex over a TLS transport between two real nodes, from a node with a limit on its REQUEST breaker, and checks whether the
- * page of hits it holds trips that limit. These tests are skipped under {@code -ea}, so run them with
- * {@code -Dtests.asserts=false -Dtests.jvm.argline="-da:org.elasticsearch.core.Assertions"}.
+ * page of hits it holds trips that limit.
  */
 @ClusterScope(scope = Scope.TEST, numDataNodes = 2, numClientNodes = 0, supportsDedicatedMasters = false)
 public class HeldReindexPageRequestBreakerIT extends SecurityIntegTestCase {
@@ -45,7 +43,6 @@ public class HeldReindexPageRequestBreakerIT extends SecurityIntegTestCase {
      * source bytes.
      */
     public void testPageHeldFromAnotherNodeTripsOnlyWhenSettingIsOnAndLimitIsBetween() throws Exception {
-        assumeFalse("assertions wrap the Netty allocator in one that hides the pool slack", Assertions.ENABLED);
         indexLargeDocs();
         updateClusterSettings(Settings.builder().put(ReindexSettings.REINDEX_MEMORY_ACCOUNTING_THRESHOLD_SETTING.getKey(), "1kb"));
 
