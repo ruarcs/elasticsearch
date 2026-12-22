@@ -38,6 +38,7 @@ import org.elasticsearch.common.settings.Settings;
 import org.elasticsearch.common.unit.ByteSizeUnit;
 import org.elasticsearch.common.xcontent.ChunkedToXContent;
 import org.elasticsearch.common.xcontent.XContentHelper;
+import org.elasticsearch.core.AbstractRefCounted;
 import org.elasticsearch.core.TimeValue;
 import org.elasticsearch.core.Tuple;
 import org.elasticsearch.index.shard.ShardId;
@@ -97,6 +98,7 @@ import static org.elasticsearch.xcontent.ToXContent.EMPTY_PARAMS;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.lessThanOrEqualTo;
 
@@ -475,11 +477,47 @@ public class SearchResponseTests extends ESTestCase {
     }
 
     /**
+     * Assert a response read from a charged buffer is charged the length of every source less than the same response read from an
+     * uncharged buffer, at every level of inner hits, because the buffer's charge already covers them.
+     */
+    public void testChargeReadResponseLeavesOutSourcesInChargedBufferAtEveryLevelOfInnerHits() throws IOException {
+        String source = jsonSource(between(16, 2048));
+        BytesReference serialized = serializedHitWithTwoLevelsOfInnerHits(source);
+        long uncharged = chargeOfReadResponse(serialized, false, serialized.length());
+        long charged = chargeOfReadResponse(serialized, true, serialized.length());
+        assertEquals(3L * new BytesArray(source).length(), uncharged - charged);
+    }
+
+    /**
+     * Assert the serialized part of the charge of a response read from a charged buffer is never negative, so a serialized size below the
+     * length of the sources the buffer's charge covers is charged the same as a serialized size of zero.
+     */
+    public void testChargeReadResponseDoesNotChargeANegativeSerializedPart() throws IOException {
+        String source = jsonSource(between(16, 2048));
+        BytesReference serialized = serializedHitWithTwoLevelsOfInnerHits(source);
+        long sourcesBytes = 3L * new BytesArray(source).length();
+        long onlyTheHits = chargeOfReadResponse(serialized, true, 0);
+        assertThat(onlyTheHits, greaterThan(0L));
+        assertEquals(onlyTheHits, chargeOfReadResponse(serialized, true, between(0, (int) sourcesBytes)));
+    }
+
+    /**
      * Reads a response with one hit that has an inner hit with an inner hit of its own, each with a source of {@code sourceLength} chars,
      * and returns its charge less the serialized bytes.
      */
     private long chargeOverSerializedBytesOfHitWithTwoLevelsOfInnerHits(int sourceLength) throws IOException {
-        String source = "{\"payload\":\"" + randomAlphaOfLength(sourceLength) + "\"}";
+        BytesReference serialized = serializedHitWithTwoLevelsOfInnerHits(jsonSource(sourceLength));
+        return chargeOfReadResponse(serialized, false, serialized.length()) - serialized.length();
+    }
+
+    private static String jsonSource(int payloadLength) {
+        return "{\"payload\":\"" + randomAlphaOfLength(payloadLength) + "\"}";
+    }
+
+    /**
+     * Serializes a response with one hit that has an inner hit with an inner hit of its own, each with the given source.
+     */
+    private BytesReference serializedHitWithTwoLevelsOfInnerHits(String source) throws IOException {
         SearchHit secondLevel = new SearchHit(0, "second-level");
         secondLevel.sourceRef(new BytesArray(source));
         SearchHit firstLevel = new SearchHit(0, "first-level");
@@ -492,15 +530,19 @@ public class SearchResponseTests extends ESTestCase {
         hit.setInnerHits(
             Map.of("first", new SearchHits(new SearchHit[] { firstLevel }, new TotalHits(1, TotalHits.Relation.EQUAL_TO), 1f))
         );
-        BytesReference serialized = serializeResponse(
-            new SearchHits(new SearchHit[] { hit }, new TotalHits(1, TotalHits.Relation.EQUAL_TO), 1f)
-        );
+        return serializeResponse(new SearchHits(new SearchHit[] { hit }, new TotalHits(1, TotalHits.Relation.EQUAL_TO), 1f));
+    }
 
-        SearchResponse read = readFromReleasableBuffer(serialized);
+    /**
+     * Reads the response from a buffer that is charged or not, as the transport does, and returns what the breaker holds after
+     * {@link SearchResponse#chargeReadResponse} is given {@code serializedBytes}.
+     */
+    private long chargeOfReadResponse(BytesReference serialized, boolean bufferCharged, long serializedBytes) throws IOException {
+        SearchResponse read = readFromReleasableBuffer(serialized, bufferCharged);
         try {
             CircuitBreaker breaker = FetchSearchPhaseTests.requestBreaker("1gb");
-            read.chargeReadResponse(breaker, serialized.length(), "<read_response>");
-            return breaker.getUsed() - serialized.length();
+            read.chargeReadResponse(breaker, serializedBytes, "<read_response>");
+            return breaker.getUsed();
         } finally {
             read.decRef();
         }
@@ -520,7 +562,14 @@ public class SearchResponseTests extends ESTestCase {
 
     /** Reads a response from a releasable buffer, as the transport does, so each source is a slice of the buffer. */
     private SearchResponse readFromReleasableBuffer(BytesReference serialized) throws IOException {
-        ReleasableBytesReference buffer = ReleasableBytesReference.wrap(serialized);
+        return readFromReleasableBuffer(serialized, false);
+    }
+
+    /** Like {@link #readFromReleasableBuffer(BytesReference)}, with the buffer marked as charged until it is released if asked. */
+    private SearchResponse readFromReleasableBuffer(BytesReference serialized, boolean bufferCharged) throws IOException {
+        ReleasableBytesReference buffer = bufferCharged
+            ? new ReleasableBytesReference(serialized, AbstractRefCounted.of(() -> {}), true)
+            : ReleasableBytesReference.wrap(serialized);
         try (StreamInput in = new NamedWriteableAwareStreamInput(buffer.streamInput(), namedWriteableRegistry)) {
             return new SearchResponse(in);
         } finally {

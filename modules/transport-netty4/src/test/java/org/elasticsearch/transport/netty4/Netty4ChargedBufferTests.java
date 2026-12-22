@@ -38,8 +38,6 @@ import org.elasticsearch.core.CheckedRunnable;
 import org.elasticsearch.core.Releasable;
 import org.elasticsearch.indices.breaker.CircuitBreakerMetrics;
 import org.elasticsearch.indices.breaker.HierarchyCircuitBreakerService;
-import org.elasticsearch.logging.LogManager;
-import org.elasticsearch.logging.Logger;
 import org.elasticsearch.test.ESTestCase;
 import org.elasticsearch.threadpool.TestThreadPool;
 import org.elasticsearch.threadpool.ThreadPool;
@@ -78,8 +76,6 @@ import static org.hamcrest.Matchers.greaterThan;
  * the slack a real read has.
  */
 public class Netty4ChargedBufferTests extends ESTestCase {
-
-    private static final Logger logger = LogManager.getLogger(Netty4ChargedBufferTests.class);
 
     private ThreadPool threadPool;
     private ExecutorService transportThread;
@@ -204,15 +200,16 @@ public class Netty4ChargedBufferTests extends ESTestCase {
     }
 
     /**
-     * Assert the breaker returns to zero once a response aggregated from several network reads is closed, and that what it held while
-     * the message was held is the per-fragment reservation plus the allocated size of every read buffer.
+     * Assert the breaker returns to zero once a response aggregated from several network reads is closed, with and without TLS, and that
+     * what it held while the message was held is the per-fragment reservation plus the allocated size of every read buffer.
      */
     public void testChargeBalancesAfterResponseAggregatedFromSeveralReadsIsClosed() throws Exception {
+        boolean tls = randomBoolean();
         byte[] message = serializedResponse(randomByteArrayOfLength(between(100_000, 300_000)));
         List<Integer> chunks = chunkSizes(message.length);
-        Held off = readPlainAndRelease(message, chunks, false);
-        Held on = readPlainAndRelease(message, chunks, true);
-        assertThat(chunks.size(), greaterThan(1));
+        Held off = tls ? readTlsAndRelease(message, false) : readPlainAndRelease(message, chunks, false);
+        Held on = tls ? readTlsAndRelease(message, true) : readPlainAndRelease(message, chunks, true);
+        assertThat(on.samples.size(), greaterThan(1));
         assertThat(off.chargedBytes, equalTo(0L));
         assertThat(on.heldUsed - off.heldUsed, equalTo(on.chargedBytes));
     }
@@ -229,35 +226,6 @@ public class Netty4ChargedBufferTests extends ESTestCase {
         client.close();
         assertThat(breaker.getUsed(), equalTo(0L));
         client.assertBuffersFreed();
-    }
-
-    /**
-     * Assert the breaker is back at zero after a response is read with and without TLS and with and without the setting, and log what it
-     * held on the way in lines starting with {@code B:}.
-     */
-    public void testMeasuresRequestBreakerWhileAResponseArrivesAndIsHeld() throws Exception {
-        byte[] source = randomByteArrayOfLength(between(8, 12) * 16 * 1024);
-        byte[] message = serializedResponse(source);
-        List<Integer> chunks = chunkSizes(message.length);
-        for (boolean tls : new boolean[] { false, true }) {
-            Held off = tls ? readTlsAndRelease(message, false) : readPlainAndRelease(message, chunks, false);
-            Held on = tls ? readTlsAndRelease(message, true) : readPlainAndRelease(message, chunks, true);
-            logger.info(
-                "B: tls=[{}] sourceBytes=[{}] wireBytes=[{}] reads=[{}] off.arrivingSamples={} off.held=[{}] "
-                    + "on.arrivingSamples={} on.held=[{}] bufferCharge=[{}] held/wire=[{}] off.held/wire=[{}]",
-                tls,
-                source.length,
-                message.length,
-                on.samples.size(),
-                off.samples,
-                off.heldUsed,
-                on.samples,
-                on.heldUsed,
-                on.chargedBytes,
-                (double) on.heldUsed / message.length,
-                (double) off.heldUsed / message.length
-            );
-        }
     }
 
     /**
