@@ -31,6 +31,7 @@ import org.elasticsearch.common.bytes.ReleasableBytesReference;
 import org.elasticsearch.common.recycler.Recycler;
 import org.elasticsearch.common.settings.Settings;
 import org.elasticsearch.common.util.concurrent.EsExecutors;
+import org.elasticsearch.core.AbstractRefCounted;
 import org.elasticsearch.core.Booleans;
 import org.elasticsearch.core.Nullable;
 import org.elasticsearch.core.RefCounted;
@@ -124,7 +125,15 @@ public class Netty4Utils {
         if (breaker == null) {
             return toReleasableBytesReference(buffer);
         }
-        return new ReleasableBytesReference(toBytesReference(buffer), new ChargedByteBufRefCounted(buffer, breaker), true);
+        final BytesReference bytes = toBytesReference(buffer);
+        // A pooled buffer that the sizer has shrunk still occupies its pool allocation, which this gives.
+        final long chargedBytes = (long) buffer.writerIndex() + buffer.maxFastWritableBytes();
+        breaker.addWithoutBreaking(chargedBytes);
+        final RefCounted refCounted = AbstractRefCounted.of(() -> {
+            buffer.release();
+            breaker.addWithoutBreaking(-chargedBytes);
+        });
+        return new ReleasableBytesReference(bytes, refCounted, true);
     }
 
     static ByteBufRefCounted toRefCounted(final ByteBuf buf) {
@@ -164,49 +173,6 @@ public class Netty4Utils {
         @Override
         public boolean hasReferences() {
             return buffer.refCnt() > 0;
-        }
-    }
-
-    /**
-     * The reference count of a {@link ByteBuf} that holds a charge on a breaker for the memory the buffer occupies. A pooled buffer that
-     * the sizer has shrunk still occupies its pool allocation, which {@code writerIndex() + maxFastWritableBytes()} gives. The charge is
-     * made when this is created and released at most once, by whichever {@link #decRef} frees the buffer.
-     */
-    static final class ChargedByteBufRefCounted implements RefCounted {
-        private final ByteBufRefCounted delegate;
-        private final CircuitBreaker breaker;
-        private final long chargedBytes;
-        private final AtomicBoolean released = new AtomicBoolean();
-
-        ChargedByteBufRefCounted(ByteBuf buffer, CircuitBreaker breaker) {
-            this.delegate = toRefCounted(buffer);
-            this.breaker = breaker;
-            this.chargedBytes = (long) buffer.writerIndex() + buffer.maxFastWritableBytes();
-            breaker.addWithoutBreaking(chargedBytes);
-        }
-
-        @Override
-        public void incRef() {
-            delegate.incRef();
-        }
-
-        @Override
-        public boolean tryIncRef() {
-            return delegate.tryIncRef();
-        }
-
-        @Override
-        public boolean decRef() {
-            final boolean freed = delegate.decRef();
-            if (freed && released.compareAndSet(false, true)) {
-                breaker.addWithoutBreaking(-chargedBytes);
-            }
-            return freed;
-        }
-
-        @Override
-        public boolean hasReferences() {
-            return delegate.hasReferences();
         }
     }
 
