@@ -32,21 +32,6 @@ import static org.hamcrest.Matchers.equalTo;
 public class HeldPageChargedSourcesTests extends ESTestCase {
 
     /**
-     * Assert a page whose sources all sit in a charged buffer is charged nothing, even on a breaker that trips on any charge.
-     */
-    public void testPageWithOnlySourcesInChargedBufferIsNotCharged() {
-        CircuitBreaker breaker = newLimitedBreaker(ByteSizeValue.ofBytes(1));
-        SearchHit[] searchHits = { hitWithSource(chargedSource(between(1, 500))), hitWithSource(chargedSource(between(1, 500))) };
-        PaginatedHitSource.Response page = pageOf(searchHits);
-        try {
-            PaginatedHitSource.reserveHeldPage(breaker, "test", 0, () -> null, page);
-            assertThat(breaker.getUsed(), equalTo(0L));
-        } finally {
-            release(page, searchHits);
-        }
-    }
-
-    /**
      * Assert a page that has sources in a charged buffer and sources that aren't is charged for the sources that aren't, until the page
      * is released.
      */

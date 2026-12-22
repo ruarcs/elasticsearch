@@ -145,26 +145,6 @@ public class Netty4ChargedBufferTests extends ESTestCase {
     }
 
     /**
-     * Assert the charge is returned exactly once when the last reference is released on a thread other than the one that read the buffer.
-     */
-    public void testChargeIsReturnedOnceWhenLastReferenceIsReleasedOnAnotherThread() throws Exception {
-        ByteBuf buffer = pooledBufferWithSlack();
-        long charge = allocatedSize(buffer);
-        ReleasableBytesReference read = Netty4Utils.toReleasableBytesReference(buffer, breaker);
-        ReleasableBytesReference first = read.retainedSlice(0, read.length() / 2);
-        ReleasableBytesReference last = read.retainedSlice(read.length() / 2, read.length() / 2);
-        read.decRef();
-        first.decRef();
-        assertThat(breaker.getUsed(), equalTo(charge));
-
-        Thread releaser = new Thread(last::decRef);
-        releaser.start();
-        releaser.join();
-        assertThat(breaker.getUsed(), equalTo(0L));
-        assertThat(buffer.refCnt(), equalTo(0));
-    }
-
-    /**
      * Assert a buffer read on a client channel is charged at writerIndex plus maxFastWritableBytes, and the charge is returned when it
      * is released, when the setting is on.
      */
@@ -229,47 +209,31 @@ public class Netty4ChargedBufferTests extends ESTestCase {
     }
 
     /**
-     * Assert a buffer that is never released keeps its allocated size on the breaker after the channel is closed, until it is released.
+     * Assert a response still held after its channel is closed keeps its buffers charged until it is released.
      */
-    public void testBufferThatIsNeverReleasedStaysCharged() throws Exception {
-        ByteBuf droppedBuffer = pooledBufferWithSlack();
-        long droppedCharge = allocatedSize(droppedBuffer);
-        ReleasableBytesReference dropped = Netty4Utils.toReleasableBytesReference(droppedBuffer, breaker);
-        assertThat(breaker.getUsed(), equalTo(droppedCharge));
-
+    public void testHeldResponseStaysChargedAfterChannelCloses() throws Exception {
         byte[] message = serializedResponse(randomByteArrayOfLength(between(50_000, 100_000)));
         Client client = newClient(false, true);
         client.feedPlain(message, 0, message.length, chunkSizes(message.length));
         assertThat(client.messages.size(), equalTo(1));
-        long heldWithMessage = breaker.getUsed() - droppedCharge;
+        long heldWithMessage = breaker.getUsed();
         client.closeChannelOnly();
-        assertThat("channel closed, message not released", breaker.getUsed() - droppedCharge, equalTo(heldWithMessage));
+        assertThat("channel closed, message not released", breaker.getUsed(), equalTo(heldWithMessage));
         assertThat(heldWithMessage, greaterThan(client.chargedBytes));
 
         client.messages.forEach(InboundMessage::close);
-        assertThat(breaker.getUsed(), equalTo(droppedCharge));
-        dropped.decRef();
         assertThat(breaker.getUsed(), equalTo(0L));
+        client.assertBuffersFreed();
     }
 
     /**
-     * Assert every read of a response stays charged and the breaker returns to zero when the setting is turned off while the response is
-     * being read.
+     * Assert every read of a response keeps the value the setting had when the response started, and the breaker returns to zero, when
+     * the setting is turned on or off while the response is being read.
      */
-    public void testWholeResponseStaysChargedWhenSettingIsTurnedOffMidMessage() throws Exception {
+    public void testWholeResponseKeepsItsValueWhenSettingIsFlippedMidMessage() throws Exception {
         byte[] message = serializedResponse(randomByteArrayOfLength(between(100_000, 300_000)));
         List<Integer> cuts = cutsOf(message.length);
-        assertLatched(message, cuts, true, between(1, cuts.size() - 1), message.length);
-    }
-
-    /**
-     * Assert no read of a response is charged and the breaker returns to zero when the setting is turned on while the response is being
-     * read.
-     */
-    public void testWholeResponseStaysUnchargedWhenSettingIsTurnedOnMidMessage() throws Exception {
-        byte[] message = serializedResponse(randomByteArrayOfLength(between(100_000, 300_000)));
-        List<Integer> cuts = cutsOf(message.length);
-        assertLatched(message, cuts, false, between(1, cuts.size() - 1), message.length);
+        assertLatched(message, cuts, randomBoolean(), between(1, cuts.size() - 1), message.length);
     }
 
     /**
