@@ -450,8 +450,8 @@ public final class SearchHit implements Writeable, ToXContentObject, RefCounted 
 
     /**
      * Returns the stored byte length of the document source that no circuit breaker charge covers yet, without decompressing the source
-     * or mutating the hit. It is the same as {@link #rawSourceLength()} unless the source is a slice of a network buffer that is charged
-     * until it is released, in which case that part is left out.
+     * or mutating the hit. It is {@link #rawSourceLength()} less the bytes that lie in network buffers charged until
+     * they are released.
      */
     public long unchargedSourceLength() {
         assert hasReferences() : "SearchHit must have a live reference";

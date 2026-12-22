@@ -242,9 +242,9 @@ public abstract class TcpTransport extends AbstractLifecycleComponent implements
 
     /**
      * The breaker to charge for the allocated size of a buffer read on {@code channel}, or {@code null} if it shouldn't be charged. Only
-     * client channels are charged, because they carry the responses whose hit sources pin the buffers they were read from. A message
-     * read across a setting change has some of its fragments charged and some not, which holders of its bytes account for through
-     * {@link org.elasticsearch.common.bytes.BytesReference#unchargedBytes()}.
+     * client channels are charged, because they carry the responses whose hit sources pin the buffers they were read from. Each read is
+     * charged on its own, so a message read across a setting change is partly charged, which holders of its bytes account for through
+     * {@link BytesReference#unchargedBytes()}.
      */
     @Nullable
     public CircuitBreaker allocatedBufferBreaker(TcpChannel channel) {

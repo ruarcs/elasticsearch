@@ -148,11 +148,10 @@ public abstract class PaginatedHitSource {
      * Charges a local page's source bytes to {@code breaker} until the action releases the page, since its hits pin the transport
      * buffers past the search-side charges. Like {@code RemoteParseContext} for remote. Pages below {@code thresholdBytes} aren't
      * charged, so a very high {@code cluster.reindex.memory_accounting_threshold} turns this off. If the coordinator already charged
-     * the hits ({@code fetch[coordinator]}), that charge is taken over instead of charging them again. A source whose network buffer is
-     * already charged adds nothing here, but the page still takes over the coordinator's charge so its hit overhead is held with the page.
-     * With {@code indices.breaker.request.charge_allocated_buffer_bytes} on, a page whose sources are marked as charged in their network
-     * buffer takes over that charge even when the bytes it would add are below the threshold, because the buffer already carries the source
-     * bytes and the takeover is what keeps the hit overhead charged.
+     * the hits ({@code fetch[coordinator]}), that charge is taken over instead of charging them again. Only the bytes of a source that lie
+     * outside network buffers already charged are added here, so a fully charged source adds nothing and a partly charged one adds
+     * the rest. A page with any charged bytes still takes over the coordinator's charge, even below
+     * {@code cluster.reindex.memory_accounting_threshold}, because that charge is what keeps the hit overhead held with the page.
      *
      * @throws CircuitBreakingException if the page does not fit, after releasing the hits
      */

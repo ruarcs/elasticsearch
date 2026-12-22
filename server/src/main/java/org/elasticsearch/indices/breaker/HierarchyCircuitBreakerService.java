@@ -118,7 +118,8 @@ public class HierarchyCircuitBreakerService extends CircuitBreakerService {
     );
     /**
      * Whether the request breaker is charged for the size of each pooled buffer a response is read into, until the buffer is released,
-     * and holders of search hit sources read from such a buffer leave the sources out of their own charge.
+     * and holders of search hit sources read from such a buffer leave those bytes out of their own charge. Each read is charged on its
+     * own, so a message read across a setting change is partly charged and holders count only the bytes that aren't.
      */
     public static final Setting<Boolean> CHARGE_ALLOCATED_BUFFER_BYTES_SETTING = Setting.boolSetting(
         "indices.breaker.request.charge_allocated_buffer_bytes",
