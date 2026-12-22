@@ -25,6 +25,7 @@ import org.elasticsearch.common.breaker.CircuitBreaker;
 import org.elasticsearch.common.breaker.CircuitBreakingException;
 import org.elasticsearch.common.bytes.BytesArray;
 import org.elasticsearch.common.bytes.BytesReference;
+import org.elasticsearch.common.bytes.CompositeBytesReference;
 import org.elasticsearch.common.bytes.ReleasableBytesReference;
 import org.elasticsearch.common.document.DocumentField;
 import org.elasticsearch.common.io.stream.BytesStreamOutput;
@@ -80,6 +81,7 @@ import org.elasticsearch.xcontent.XContentType;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
@@ -502,6 +504,47 @@ public class SearchResponseTests extends ESTestCase {
     }
 
     /**
+     * Assert a response read from a buffer made of a charged fragment and an uncharged one, with a source spanning both, is charged the
+     * length of the source's part in the charged fragment less than the same response read from an uncharged buffer.
+     */
+    public void testChargeReadResponseLeavesOutTheChargedPartOfASourceSpanningFragments() throws IOException {
+        String source = jsonSource(between(16, 2048));
+        SearchHit hit = new SearchHit(0, "id").sourceRef(new BytesArray(source));
+        BytesReference serialized = serializeResponse(
+            new SearchHits(new SearchHit[] { hit }, new TotalHits(1, TotalHits.Relation.EQUAL_TO), 1f)
+        );
+        byte[] serializedBytes = BytesReference.toBytes(serialized);
+        int sourceStart = indexOf(serializedBytes, BytesReference.toBytes(new BytesArray(source)));
+        int chargedSourceBytes = between(1, new BytesArray(source).length() - 1);
+        int split = sourceStart + chargedSourceBytes;
+        ReleasableBytesReference buffer = ReleasableBytesReference.wrap(
+            CompositeBytesReference.of(
+                new ReleasableBytesReference(serialized.slice(0, split), AbstractRefCounted.of(() -> {}), true),
+                ReleasableBytesReference.wrap(serialized.slice(split, serialized.length() - split))
+            )
+        );
+        long uncharged = chargeOfReadResponse(serialized, false, serialized.length());
+        CircuitBreaker breaker = FetchSearchPhaseTests.requestBreaker("1gb");
+        SearchResponse read = readFromBuffer(buffer);
+        try {
+            read.chargeReadResponse(breaker, serialized.length(), "<read_response>");
+            assertEquals(uncharged - chargedSourceBytes, breaker.getUsed());
+        } finally {
+            read.decRef();
+        }
+        assertEquals(0L, breaker.getUsed());
+    }
+
+    private static int indexOf(byte[] haystack, byte[] needle) {
+        for (int i = 0; i + needle.length <= haystack.length; i++) {
+            if (Arrays.equals(haystack, i, i + needle.length, needle, 0, needle.length)) {
+                return i;
+            }
+        }
+        throw new AssertionError("needle not found");
+    }
+
+    /**
      * Reads a response with one hit that has an inner hit with an inner hit of its own, each with a source of {@code sourceLength} chars,
      * and returns its charge less the serialized bytes.
      */
@@ -567,9 +610,14 @@ public class SearchResponseTests extends ESTestCase {
 
     /** Like {@link #readFromReleasableBuffer(BytesReference)}, with the buffer marked as charged until it is released if asked. */
     private SearchResponse readFromReleasableBuffer(BytesReference serialized, boolean bufferCharged) throws IOException {
-        ReleasableBytesReference buffer = bufferCharged
-            ? new ReleasableBytesReference(serialized, AbstractRefCounted.of(() -> {}), true)
-            : ReleasableBytesReference.wrap(serialized);
+        return readFromBuffer(
+            bufferCharged
+                ? new ReleasableBytesReference(serialized, AbstractRefCounted.of(() -> {}), true)
+                : ReleasableBytesReference.wrap(serialized)
+        );
+    }
+
+    private SearchResponse readFromBuffer(ReleasableBytesReference buffer) throws IOException {
         try (StreamInput in = new NamedWriteableAwareStreamInput(buffer.streamInput(), namedWriteableRegistry)) {
             return new SearchResponse(in);
         } finally {

@@ -37,6 +37,7 @@ import org.elasticsearch.common.breaker.CircuitBreakingException;
 import org.elasticsearch.common.breaker.NoopCircuitBreaker;
 import org.elasticsearch.common.bytes.BytesArray;
 import org.elasticsearch.common.bytes.BytesReference;
+import org.elasticsearch.common.bytes.CompositeBytesReference;
 import org.elasticsearch.common.bytes.ReleasableBytesReference;
 import org.elasticsearch.common.compress.CompressorFactory;
 import org.elasticsearch.common.document.DocumentField;
@@ -381,6 +382,25 @@ public class TransportMultiSearchActionTests extends ESTestCase {
         assertEstimateBytes(
             outer,
             TransportMultiSearchAction.BASE_RESPONSE_OVERHEAD + 2 * TransportMultiSearchAction.PER_HIT_OBJECT_OVERHEAD + expectedSourceBytes
+        );
+    }
+
+    /**
+     * Assert the multi-search estimate counts only the part of a source that lies outside a charged buffer, when the source spans a
+     * charged fragment and an uncharged one.
+     */
+    public void testEstimateHitsCountsOnlyTheUnchargedPartOfASourceSpanningFragments() throws Exception {
+        boolean chargedFirst = randomBoolean();
+        BytesArray chargedPart = new BytesArray(randomByteArrayOfLength(between(1, 2000)));
+        BytesArray unchargedPart = new BytesArray(randomByteArrayOfLength(between(1, 2000)));
+        BytesReference source = CompositeBytesReference.of(
+            chargedFirst
+                ? new BytesReference[] { sourceMaybeInChargedBuffer(chargedPart, true), unchargedPart }
+                : new BytesReference[] { unchargedPart, sourceMaybeInChargedBuffer(chargedPart, true) }
+        );
+        assertEstimateBytes(
+            new SearchHit(0, "id").sourceRef(source),
+            TransportMultiSearchAction.BASE_RESPONSE_OVERHEAD + TransportMultiSearchAction.PER_HIT_OBJECT_OVERHEAD + unchargedPart.length()
         );
     }
 

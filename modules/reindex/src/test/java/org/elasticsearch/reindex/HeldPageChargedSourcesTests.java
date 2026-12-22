@@ -12,6 +12,7 @@ package org.elasticsearch.reindex;
 import org.elasticsearch.common.breaker.CircuitBreaker;
 import org.elasticsearch.common.bytes.BytesArray;
 import org.elasticsearch.common.bytes.BytesReference;
+import org.elasticsearch.common.bytes.CompositeBytesReference;
 import org.elasticsearch.common.bytes.ReleasableBytesReference;
 import org.elasticsearch.common.unit.ByteSizeValue;
 import org.elasticsearch.core.AbstractRefCounted;
@@ -48,6 +49,29 @@ public class HeldPageChargedSourcesTests extends ESTestCase {
         try {
             PaginatedHitSource.reserveHeldPage(breaker, "test", 0, () -> null, page);
             assertThat(breaker.getUsed(), equalTo((long) jsonSource(plainLength).length()));
+            page.closeBodyReleasable();
+            assertThat(breaker.getUsed(), equalTo(0L));
+        } finally {
+            release(page, searchHits);
+        }
+    }
+
+    /**
+     * Assert a page is charged only for the part of a source that lies outside a charged buffer, until the page is released, when the
+     * source spans a charged fragment and an uncharged one.
+     */
+    public void testPageIsChargedOnlyForTheUnchargedPartOfASourceSpanningFragments() {
+        CircuitBreaker breaker = newLimitedBreaker(ByteSizeValue.ofGb(1));
+        BytesReference chargedPart = chargedSource(between(1, 500));
+        BytesReference unchargedPart = jsonSource(between(1, 500));
+        BytesReference source = CompositeBytesReference.of(
+            randomBoolean() ? new BytesReference[] { chargedPart, unchargedPart } : new BytesReference[] { unchargedPart, chargedPart }
+        );
+        SearchHit[] searchHits = { hitWithSource(source) };
+        PaginatedHitSource.Response page = pageOf(searchHits);
+        try {
+            PaginatedHitSource.reserveHeldPage(breaker, "test", 0, () -> null, page);
+            assertThat(breaker.getUsed(), equalTo((long) unchargedPart.length()));
             page.closeBodyReleasable();
             assertThat(breaker.getUsed(), equalTo(0L));
         } finally {
