@@ -18,8 +18,10 @@ import org.elasticsearch.core.AbstractRefCounted;
 import org.elasticsearch.search.SearchHit;
 import org.elasticsearch.test.ESTestCase;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.hamcrest.Matchers.equalTo;
 
@@ -62,6 +64,52 @@ public class HeldPageChargedSourcesTests extends ESTestCase {
             PaginatedHitSource.reserveHeldPage(breaker, "test", 0, () -> null, page);
             assertThat(breaker.getUsed(), equalTo((long) jsonSource(plainLength).length()));
             page.closeBodyReleasable();
+            assertThat(breaker.getUsed(), equalTo(0L));
+        } finally {
+            release(page, searchHits);
+        }
+    }
+
+    /**
+     * Assert a page whose sources are in a charged buffer takes over the coordinator's fetch charge and adds nothing on the breaker, so
+     * the hits' overhead is held until the page is released.
+     */
+    public void testPageInChargedBufferTakesOverCoordinatorChargeWithoutAddingToBreaker() {
+        CircuitBreaker breaker = newLimitedBreaker(ByteSizeValue.ofBytes(1));
+        int plainLength = between(1, 500);
+        boolean alsoPlainSource = randomBoolean();
+        List<SearchHit> hits = new ArrayList<>();
+        hits.add(hitWithSource(chargedSource(between(1, 500))));
+        if (alsoPlainSource) {
+            hits.add(hitWithSource(jsonSource(plainLength)));
+        }
+        SearchHit[] searchHits = hits.toArray(SearchHit[]::new);
+        // A threshold above the plain source, so it adds nothing of its own either.
+        long threshold = alsoPlainSource ? jsonSource(plainLength).length() + between(1, 1000) : between(0, 1000);
+        AtomicBoolean coordinatorChargeReleased = new AtomicBoolean();
+        PaginatedHitSource.Response page = pageOf(searchHits);
+        try {
+            PaginatedHitSource.reserveHeldPage(breaker, "test", threshold, () -> () -> coordinatorChargeReleased.set(true), page);
+            assertTrue(page.hasReservation());
+            assertThat(breaker.getUsed(), equalTo(0L));
+            assertFalse(coordinatorChargeReleased.get());
+            page.closeBodyReleasable();
+            assertTrue(coordinatorChargeReleased.get());
+        } finally {
+            release(page, searchHits);
+        }
+    }
+
+    /**
+     * Assert a page whose sources are all in a charged buffer holds no reservation when there is no coordinator charge to take over.
+     */
+    public void testPageInChargedBufferHoldsNoReservationWithoutCoordinatorCharge() {
+        CircuitBreaker breaker = newLimitedBreaker(ByteSizeValue.ofBytes(1));
+        SearchHit[] searchHits = { hitWithSource(chargedSource(between(1, 500))), hitWithSource(chargedSource(between(1, 500))) };
+        PaginatedHitSource.Response page = pageOf(searchHits);
+        try {
+            PaginatedHitSource.reserveHeldPage(breaker, "test", between(0, 1000), () -> null, page);
+            assertFalse(page.hasReservation());
             assertThat(breaker.getUsed(), equalTo(0L));
         } finally {
             release(page, searchHits);

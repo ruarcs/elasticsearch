@@ -110,11 +110,13 @@ public class Netty4ChargedBufferTests extends ESTestCase {
     }
 
     /**
-     * Assert the breaker goes back to its starting value only when the buffer's last reference is released, whichever order the buffer,
-     * its slices and its retained slices are released in.
+     * Assert the breaker goes back to its starting value and the buffer is released once, only when the buffer's last reference is
+     * released, whichever order the buffer, its slices and its retained slices are released in. A release after that changes nothing.
      */
     public void testChargeBalancesAfterEverySliceAndRetainedSliceIsReleased() {
         ByteBuf buffer = pooledBufferWithSlack();
+        // An extra reference on the buffer, so a release by the charged wrapper shows as a count instead of freeing it.
+        buffer.retain();
         long charge = allocatedSize(buffer);
         ReleasableBytesReference read = Netty4Utils.toReleasableBytesReference(buffer, breaker);
         assertThat(breaker.getUsed(), equalTo(charge));
@@ -139,7 +141,11 @@ public class Netty4ChargedBufferTests extends ESTestCase {
         }
         holders.get(holders.size() - 1).decRef();
         assertThat(breaker.getUsed(), equalTo(0L));
-        assertThat(buffer.refCnt(), equalTo(0));
+        assertThat("the buffer is released once", buffer.refCnt(), equalTo(1));
+        expectThrows(AssertionError.class, read::decRef);
+        assertThat("a stale release returns nothing more", breaker.getUsed(), equalTo(0L));
+        assertThat(buffer.refCnt(), equalTo(1));
+        buffer.release();
     }
 
     /**
