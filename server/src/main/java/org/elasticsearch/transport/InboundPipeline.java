@@ -73,14 +73,6 @@ public class InboundPipeline implements Releasable {
         }
     }
 
-    /**
-     * Whether a message has been partly read, either because its header arrived and its end hasn't, or because some bytes are waiting
-     * for the rest of a header.
-     */
-    public boolean isMidMessage() {
-        return aggregator.isAggregating() || pending.isEmpty() == false;
-    }
-
     private void doHandleBytes(TcpChannel channel) throws IOException {
         do {
             CheckedConsumer<Object, IOException> decodeConsumer = f -> forwardFragment(channel, f);

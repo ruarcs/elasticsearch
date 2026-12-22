@@ -110,6 +110,15 @@ public final class CompositeBytesReference extends AbstractBytesReference {
     }
 
     @Override
+    public long unchargedBytes() {
+        long bytes = 0;
+        for (BytesReference reference : references) {
+            bytes += reference.unchargedBytes();
+        }
+        return bytes;
+    }
+
+    @Override
     public byte get(int index) {
         final int i = getOffsetIndex(index);
         return references[i].get(index - offsets[i]);

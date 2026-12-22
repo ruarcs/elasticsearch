@@ -15,7 +15,6 @@ import org.elasticsearch.common.BackoffPolicy;
 import org.elasticsearch.common.breaker.CircuitBreaker;
 import org.elasticsearch.common.breaker.CircuitBreakingException;
 import org.elasticsearch.common.bytes.BytesReference;
-import org.elasticsearch.common.bytes.ReleasableBytesReference;
 import org.elasticsearch.common.util.concurrent.ThreadContext;
 import org.elasticsearch.core.Nullable;
 import org.elasticsearch.core.Releasable;
@@ -171,11 +170,9 @@ public abstract class PaginatedHitSource {
             if (source == null) {
                 continue;
             }
-            if (ReleasableBytesReference.isBufferCharged(source)) {
-                anyBufferCharged = true;
-            } else {
-                bytes += source.length();
-            }
+            final long unchargedBytes = source.unchargedBytes();
+            anyBufferCharged |= unchargedBytes < source.length();
+            bytes += unchargedBytes;
         }
         final boolean addsCharge = bytes != 0 && bytes >= thresholdBytes;
         if (addsCharge == false && anyBufferCharged == false) {

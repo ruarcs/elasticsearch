@@ -52,22 +52,14 @@ public final class ReleasableBytesReference implements RefCounted, Releasable, B
 
     /**
      * @param bufferCharged whether a circuit breaker charge for the whole buffer behind {@code delegate} lives and dies with
-     *                      {@code refCounted}. Holders of such a reference don't charge its bytes again, see
-     *                      {@link #isBufferCharged(BytesReference)}. Slices inherit it.
+     *                      {@code refCounted}. Holders of such a reference don't charge its bytes again, because
+     *                      {@link #unchargedBytes()} is 0 for it, and slices inherit that.
      */
     public ReleasableBytesReference(BytesReference delegate, RefCounted refCounted, boolean bufferCharged) {
         this.delegate = delegate;
         this.refCounted = refCounted;
         this.bufferCharged = bufferCharged;
         assert refCounted.hasReferences();
-    }
-
-    /**
-     * Whether {@code reference} is a {@link ReleasableBytesReference} whose buffer is already charged to a circuit breaker until it is
-     * released, so a holder that keeps it alive shouldn't charge its bytes as well.
-     */
-    public static boolean isBufferCharged(BytesReference reference) {
-        return reference instanceof ReleasableBytesReference releasable && releasable.bufferCharged;
     }
 
     public static ReleasableBytesReference wrap(BytesReference reference) {
@@ -232,6 +224,12 @@ public final class ReleasableBytesReference implements RefCounted, Releasable, B
     public long ramBytesUsed() {
         assert hasReferences();
         return delegate.ramBytesUsed();
+    }
+
+    @Override
+    public long unchargedBytes() {
+        assert hasReferences();
+        return bufferCharged ? 0 : delegate.unchargedBytes();
     }
 
     @Override
