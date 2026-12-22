@@ -15,6 +15,7 @@ import org.elasticsearch.common.BackoffPolicy;
 import org.elasticsearch.common.breaker.CircuitBreaker;
 import org.elasticsearch.common.breaker.CircuitBreakingException;
 import org.elasticsearch.common.bytes.BytesReference;
+import org.elasticsearch.common.bytes.ReleasableBytesReference;
 import org.elasticsearch.common.util.concurrent.ThreadContext;
 import org.elasticsearch.core.Nullable;
 import org.elasticsearch.core.Releasable;
@@ -148,7 +149,11 @@ public abstract class PaginatedHitSource {
      * Charges a local page's source bytes to {@code breaker} until the action releases the page, since its hits pin the transport
      * buffers past the search-side charges. Like {@code RemoteParseContext} for remote. Pages below {@code thresholdBytes} aren't
      * charged, so a very high {@code cluster.reindex.memory_accounting_threshold} turns this off. If the coordinator already charged
-     * the hits ({@code fetch[coordinator]}), that charge is taken over instead of charging them again.
+     * the hits ({@code fetch[coordinator]}), that charge is taken over instead of charging them again. A source whose network buffer is
+     * already charged adds nothing here, but the page still takes over the coordinator's charge so its hit overhead is held with the page.
+     * With {@code indices.breaker.request.charge_allocated_buffer_bytes} on, a page whose sources are marked as charged in their network
+     * buffer takes over that charge even when the bytes it would add are below the threshold, because the buffer already carries the source
+     * bytes and the takeover is what keeps the hit overhead charged.
      *
      * @throws CircuitBreakingException if the page does not fit, after releasing the hits
      */
@@ -160,17 +165,27 @@ public abstract class PaginatedHitSource {
         PaginatedHitSource.Response response
     ) {
         long bytes = 0;
+        boolean anySourceCharged = false;
         for (PaginatedHitSource.Hit hit : response.getHits()) {
             BytesReference source = hit.getSource();
-            if (source != null) {
+            if (source == null) {
+                continue;
+            }
+            if (ReleasableBytesReference.isBufferCharged(source)) {
+                anySourceCharged = true;
+            } else {
                 bytes += source.length();
             }
         }
-        if (bytes == 0 || bytes < thresholdBytes) {
+        final boolean addsCharge = bytes != 0 && bytes >= thresholdBytes;
+        if (addsCharge == false && anySourceCharged == false) {
             return;
         }
         Releasable reservation = coordinatorCharge.get();
         if (reservation == null) {
+            if (addsCharge == false) {
+                return;
+            }
             reservation = reserveOnBreaker(breaker, label, bytes, response);
         }
         response.setBodyReleasable(reservation);

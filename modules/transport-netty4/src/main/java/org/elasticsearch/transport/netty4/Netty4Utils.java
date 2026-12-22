@@ -24,13 +24,16 @@ import org.apache.lucene.util.BytesRef;
 import org.apache.lucene.util.BytesRefIterator;
 import org.elasticsearch.ExceptionsHelper;
 import org.elasticsearch.action.ActionListener;
+import org.elasticsearch.common.breaker.CircuitBreaker;
 import org.elasticsearch.common.bytes.BytesArray;
 import org.elasticsearch.common.bytes.BytesReference;
 import org.elasticsearch.common.bytes.ReleasableBytesReference;
 import org.elasticsearch.common.recycler.Recycler;
 import org.elasticsearch.common.settings.Settings;
 import org.elasticsearch.common.util.concurrent.EsExecutors;
+import org.elasticsearch.core.AbstractRefCounted;
 import org.elasticsearch.core.Booleans;
+import org.elasticsearch.core.Nullable;
 import org.elasticsearch.core.RefCounted;
 import org.elasticsearch.core.SuppressForbidden;
 import org.elasticsearch.http.HttpBody;
@@ -112,6 +115,25 @@ public class Netty4Utils {
      */
     public static ReleasableBytesReference toReleasableBytesReference(final ByteBuf buffer) {
         return new ReleasableBytesReference(toBytesReference(buffer), toRefCounted(buffer));
+    }
+
+    /**
+     * Like {@link #toReleasableBytesReference(ByteBuf)}, but when {@code breaker} isn't null it is charged the buffer's allocated size now,
+     * without breaking, and gets it back when the buffer is released for the last time. The result is marked as buffer charged.
+     */
+    public static ReleasableBytesReference toReleasableBytesReference(final ByteBuf buffer, @Nullable CircuitBreaker breaker) {
+        if (breaker == null) {
+            return toReleasableBytesReference(buffer);
+        }
+        final BytesReference bytes = toBytesReference(buffer);
+        // A pooled buffer that the sizer has shrunk still occupies its pool allocation, which this gives.
+        final long chargedBytes = (long) buffer.writerIndex() + buffer.maxFastWritableBytes();
+        breaker.addWithoutBreaking(chargedBytes);
+        final RefCounted refCounted = AbstractRefCounted.of(() -> {
+            buffer.release();
+            breaker.addWithoutBreaking(-chargedBytes);
+        });
+        return new ReleasableBytesReference(bytes, refCounted, true);
     }
 
     static ByteBufRefCounted toRefCounted(final ByteBuf buf) {

@@ -15,7 +15,9 @@ import org.apache.lucene.search.TotalHits.Relation;
 import org.apache.lucene.util.BytesRef;
 import org.apache.lucene.util.RamUsageEstimator;
 import org.elasticsearch.common.bytes.BytesArray;
+import org.elasticsearch.common.bytes.ReleasableBytesReference;
 import org.elasticsearch.common.document.DocumentField;
+import org.elasticsearch.core.AbstractRefCounted;
 import org.elasticsearch.search.fetch.subphase.highlight.HighlightField;
 import org.elasticsearch.test.ESTestCase;
 import org.elasticsearch.xcontent.Text;
@@ -219,6 +221,24 @@ public class SearchHitRamUsageEstimatorTests extends ESTestCase {
             assertThat(notCharged, greaterThanOrEqualTo(2 * SearchHitRamUsageEstimator.BASE_BYTES));
         } finally {
             hit.decRef();
+        }
+    }
+
+    /**
+     * Assert the estimate of a hit leaves out exactly its source length when the source is a slice of a buffer that is already charged.
+     */
+    public void testEstimateLeavesOutSourceInChargedBuffer() {
+        BytesArray source = new BytesArray(randomByteArrayOfLength(between(1, 2000)));
+        SearchHit plain = new SearchHit(0, "id").sourceRef(source);
+        SearchHit charged = new SearchHit(0, "id").sourceRef(new ReleasableBytesReference(source, AbstractRefCounted.of(() -> {}), true));
+        try {
+            assertThat(
+                SearchHitRamUsageEstimator.estimate(plain) - SearchHitRamUsageEstimator.estimate(charged),
+                equalTo((long) source.length())
+            );
+        } finally {
+            plain.decRef();
+            charged.decRef();
         }
     }
 }

@@ -594,7 +594,8 @@ public class SearchResponse extends ActionResponse implements ChunkedToXContentO
      * Charges this response, read from another node, to {@code circuitBreaker} until it is released. The charge is the
      * {@code serializedBytes} it arrived with, plus the heap of each hit apart from its source and the sources of its inner hits, see
      * {@link SearchHitRamUsageEstimator#estimateWithoutSources}. A source is a slice of the buffer the response was read from, which the
-     * serialized bytes already cover. Aggregations are charged by their serialized size only, as in
+     * serialized bytes already cover. The sources whose buffer is charged until it is released are taken out of the serialized bytes, so
+     * they are not charged twice. Aggregations are charged by their serialized size only, as in
      * {@link TransportMultiSearchAction#estimateActualBytes}.
      * <p>
      * The charge is made after the response was read, so it bounds what the node holds, not the peak of reading it.
@@ -604,10 +605,12 @@ public class SearchResponse extends ActionResponse implements ChunkedToXContentO
     public void chargeReadResponse(CircuitBreaker circuitBreaker, long serializedBytes, String label) {
         assert serializedBytes >= 0 : "bytes must be non-negative";
         long hitsBytes = 0;
+        long bufferChargedSourceBytes = 0;
         for (SearchHit hit : hits.getHits()) {
             hitsBytes += SearchHitRamUsageEstimator.estimateWithoutSources(hit);
+            bufferChargedSourceBytes += SearchHitRamUsageEstimator.bufferChargedSourceBytes(hit);
         }
-        long bytes = serializedBytes + hitsBytes;
+        long bytes = Math.max(0, serializedBytes - bufferChargedSourceBytes) + hitsBytes;
         circuitBreaker.addEstimateBytesAndMaybeBreak(bytes, label);
         adoptCoordinatorFetchCharge(Releasables.assertOnce(() -> circuitBreaker.addWithoutBreaking(-bytes, label)));
     }

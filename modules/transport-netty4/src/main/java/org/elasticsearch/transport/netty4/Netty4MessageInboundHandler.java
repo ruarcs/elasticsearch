@@ -14,7 +14,9 @@ import io.netty.channel.ChannelInboundHandlerAdapter;
 
 import org.elasticsearch.ElasticsearchException;
 import org.elasticsearch.ExceptionsHelper;
+import org.elasticsearch.common.breaker.CircuitBreaker;
 import org.elasticsearch.common.network.ThreadWatchdog;
+import org.elasticsearch.core.Nullable;
 import org.elasticsearch.core.Releasables;
 import org.elasticsearch.transport.InboundPipeline;
 import org.elasticsearch.transport.Transports;
@@ -30,6 +32,13 @@ public class Netty4MessageInboundHandler extends ChannelInboundHandlerAdapter {
     private final InboundPipeline pipeline;
 
     private final ThreadWatchdog.ActivityTracker activityTracker;
+
+    /**
+     * The breaker chosen by the last read that started while no message was in progress. Reads that continue a message reuse it, so a
+     * setting change takes effect between messages. It is only read and written on the channel's event loop.
+     */
+    @Nullable
+    private CircuitBreaker bufferBreaker;
 
     public Netty4MessageInboundHandler(
         Netty4Transport transport,
@@ -51,7 +60,10 @@ public class Netty4MessageInboundHandler extends ChannelInboundHandlerAdapter {
         Netty4TcpChannel channel = ctx.channel().attr(Netty4Transport.CHANNEL_KEY).get();
         activityTracker.startActivity();
         try {
-            pipeline.handleBytes(channel, Netty4Utils.toReleasableBytesReference(buffer));
+            if (pipeline.isMidMessage() == false) {
+                bufferBreaker = transport.allocatedBufferBreaker(channel);
+            }
+            pipeline.handleBytes(channel, Netty4Utils.toReleasableBytesReference(buffer, bufferBreaker));
         } finally {
             activityTracker.stopActivity();
         }

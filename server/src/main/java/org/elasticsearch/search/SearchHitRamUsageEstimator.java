@@ -93,6 +93,23 @@ public final class SearchHitRamUsageEstimator {
     }
 
     /**
+     * The length of the source of {@code hit} and of its inner hits at every level that is a slice of a network buffer already charged
+     * to a circuit breaker, so a caller that charges the bytes the hit was read from can leave these out.
+     */
+    public static long bufferChargedSourceBytes(SearchHit hit) {
+        long bytes = hit.rawSourceLength() - hit.unchargedSourceLength();
+        Map<String, SearchHits> innerHits = hit.getInnerHits();
+        if (innerHits != null) {
+            for (SearchHits innerHitsForKey : innerHits.values()) {
+                for (SearchHit innerHit : innerHitsForKey.getHits()) {
+                    bytes += bufferChargedSourceBytes(innerHit);
+                }
+            }
+        }
+        return bytes;
+    }
+
+    /**
      * Like {@link #estimate}, but only the part {@code FetchPhase} doesn't charge, at every level of inner hits: what every hit
      * costs, its sort values, and the inner hit containers. A caller that takes over the charge of the fetch that built
      * {@code hit} adds this to cover all of it.
@@ -119,7 +136,7 @@ public final class SearchHitRamUsageEstimator {
     }
 
     private static long estimate(SearchHit hit, Coverage coverage) {
-        long size = BASE_BYTES + (coverage.sources ? hit.rawSourceLength() : 0);
+        long size = BASE_BYTES + (coverage.sources ? hit.unchargedSourceLength() : 0);
         if (coverage.subPhaseOutput) {
             size += estimateSubPhaseOutput(hit);
         }

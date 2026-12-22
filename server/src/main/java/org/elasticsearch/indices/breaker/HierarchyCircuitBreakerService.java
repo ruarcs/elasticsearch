@@ -116,6 +116,16 @@ public class HierarchyCircuitBreakerService extends CircuitBreakerService {
         Property.Dynamic,
         Property.NodeScope
     );
+    /**
+     * Whether the request breaker is charged for the size of each pooled buffer a response is read into, until the buffer is released,
+     * and holders of search hit sources read from such a buffer leave the sources out of their own charge.
+     */
+    public static final Setting<Boolean> CHARGE_ALLOCATED_BUFFER_BYTES_SETTING = Setting.boolSetting(
+        "indices.breaker.request.charge_allocated_buffer_bytes",
+        false,
+        Property.Dynamic,
+        Property.NodeScope
+    );
     public static final Setting<CircuitBreaker.Type> REQUEST_CIRCUIT_BREAKER_TYPE_SETTING = new Setting<>(
         "indices.breaker.request.type",
         "memory",

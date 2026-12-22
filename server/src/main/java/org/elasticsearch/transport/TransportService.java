@@ -47,6 +47,7 @@ import org.elasticsearch.core.Predicates;
 import org.elasticsearch.core.Releasable;
 import org.elasticsearch.core.TimeValue;
 import org.elasticsearch.core.UpdateForV10;
+import org.elasticsearch.indices.breaker.HierarchyCircuitBreakerService;
 import org.elasticsearch.node.NodeClosedException;
 import org.elasticsearch.node.ReportingService;
 import org.elasticsearch.search.crossproject.CrossProjectModeDecider;
@@ -318,6 +319,7 @@ public class TransportService extends AbstractLifecycleComponent
     ) {
         this.transport = transport;
         transport.setSlowLogThreshold(TransportSettings.SLOW_OPERATION_THRESHOLD_SETTING.get(settings));
+        transport.setChargeAllocatedBufferBytes(HierarchyCircuitBreakerService.CHARGE_ALLOCATED_BUFFER_BYTES_SETTING.get(settings));
         this.threadPool = threadPool;
         this.localNodeFactory = localNodeFactory;
         this.connectionManager = connectionManager;
@@ -341,6 +343,10 @@ public class TransportService extends AbstractLifecycleComponent
             clusterSettings.addSettingsUpdateConsumer(TransportSettings.TRACE_LOG_INCLUDE_SETTING, this::setTracerLogInclude);
             clusterSettings.addSettingsUpdateConsumer(TransportSettings.TRACE_LOG_EXCLUDE_SETTING, this::setTracerLogExclude);
             clusterSettings.addSettingsUpdateConsumer(TransportSettings.SLOW_OPERATION_THRESHOLD_SETTING, transport::setSlowLogThreshold);
+            clusterSettings.addSettingsUpdateConsumer(
+                HierarchyCircuitBreakerService.CHARGE_ALLOCATED_BUFFER_BYTES_SETTING,
+                transport::setChargeAllocatedBufferBytes
+            );
         }
         if (remoteClusterClient) {
             linkedProjectConfigService.register(remoteClusterService);
