@@ -14,7 +14,6 @@ import org.elasticsearch.common.breaker.CircuitBreakingException;
 import org.elasticsearch.common.bytes.BytesReference;
 import org.elasticsearch.common.bytes.CompositeBytesReference;
 import org.elasticsearch.common.bytes.ReleasableBytesReference;
-import org.elasticsearch.core.AbstractRefCounted;
 import org.elasticsearch.core.Releasable;
 import org.elasticsearch.core.Releasables;
 import org.elasticsearch.tasks.TaskCancelledException;
@@ -125,8 +124,9 @@ public class InboundAggregator implements Releasable {
     }
 
     /**
-     * Whether the buffer behind every fragment is charged until it is released. A message that has an uncharged fragment, which happens
-     * when the setting was changed while it was being read, is treated as uncharged so its holders charge it in full.
+     * Whether the buffer behind every fragment is charged until it is released. The transport latches the setting so the fragments of a
+     * message agree and production doesn't reach a mix, so treating a mixed message as uncharged, which makes its holders charge it in
+     * full, is a defensive default. A source that lies within one fragment follows that fragment's own marker.
      */
     private static boolean allBufferCharged(ReleasableBytesReference[] fragments) {
         for (ReleasableBytesReference fragment : fragments) {
@@ -147,11 +147,7 @@ public class InboundAggregator implements Releasable {
         } else {
             final ReleasableBytesReference[] references = contentAggregation.toArray(new ReleasableBytesReference[0]);
             final BytesReference content = CompositeBytesReference.of(references);
-            releasableContent = new ReleasableBytesReference(
-                content,
-                AbstractRefCounted.of(() -> Releasables.close(references)),
-                allBufferCharged(references)
-            );
+            releasableContent = new ReleasableBytesReference(content, () -> Releasables.close(references), allBufferCharged(references));
         }
 
         final InboundMessage aggregated = new InboundMessage(currentHeader, releasableContent, breakerControl);
