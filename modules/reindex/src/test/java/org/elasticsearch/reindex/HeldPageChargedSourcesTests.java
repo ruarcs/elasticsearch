@@ -87,14 +87,16 @@ public class HeldPageChargedSourcesTests extends ESTestCase {
         CircuitBreaker breaker = newLimitedBreaker(ByteSizeValue.ofBytes(1));
         int plainLength = between(1, 500);
         boolean alsoPlainSource = randomBoolean();
+        BytesReference chargedSource = chargedSource(between(1, 500));
         List<SearchHit> hits = new ArrayList<>();
-        hits.add(hitWithSource(chargedSource(between(1, 500))));
+        hits.add(hitWithSource(chargedSource));
+        long sourceBytes = chargedSource.length();
         if (alsoPlainSource) {
             hits.add(hitWithSource(jsonSource(plainLength)));
+            sourceBytes += jsonSource(plainLength).length();
         }
         SearchHit[] searchHits = hits.toArray(SearchHit[]::new);
-        // A threshold above the plain source, so it adds nothing of its own either.
-        long threshold = alsoPlainSource ? jsonSource(plainLength).length() + between(1, 1000) : between(0, 1000);
+        long threshold = between(0, (int) sourceBytes);
         AtomicBoolean coordinatorChargeReleased = new AtomicBoolean();
         PaginatedHitSource.Response page = pageOf(searchHits);
         try {
@@ -110,45 +112,75 @@ public class HeldPageChargedSourcesTests extends ESTestCase {
     }
 
     /**
-     * Assert a page with a source partly in a charged buffer takes over the coordinator's fetch charge and adds nothing on the breaker,
-     * when the source's uncharged part is below the threshold.
+     * Assert a page whose sources total less than the threshold by length holds no reservation and doesn't take over the coordinator's
+     * charge, even when part of a source is in a charged buffer.
      */
-    public void testPageWithPartlyChargedSourceBelowThresholdTakesOverCoordinatorCharge() {
+    public void testPageWithPartlyChargedSourceBelowThresholdHoldsNoReservation() {
         CircuitBreaker breaker = newLimitedBreaker(ByteSizeValue.ofBytes(1));
-        BytesReference chargedPart = chargedSource(between(1, 500));
-        BytesReference unchargedPart = jsonSource(between(1, 500));
-        BytesReference source = CompositeBytesReference.of(
-            randomBoolean() ? new BytesReference[] { chargedPart, unchargedPart } : new BytesReference[] { unchargedPart, chargedPart }
-        );
+        BytesReference source = partlyChargedSource(chargedSource(between(1, 500)), jsonSource(between(1, 500)));
         SearchHit[] searchHits = { hitWithSource(source) };
-        long threshold = unchargedPart.length() + between(1, 1000);
-        AtomicBoolean coordinatorChargeReleased = new AtomicBoolean();
+        long threshold = source.length() + between(1, 1000);
+        AtomicBoolean coordinatorChargeRequested = new AtomicBoolean();
         PaginatedHitSource.Response page = pageOf(searchHits);
         try {
-            PaginatedHitSource.reserveHeldPage(breaker, "test", threshold, () -> () -> coordinatorChargeReleased.set(true), page);
-            assertTrue(page.hasReservation());
+            PaginatedHitSource.reserveHeldPage(breaker, "test", threshold, () -> {
+                coordinatorChargeRequested.set(true);
+                return () -> {};
+            }, page);
+            assertFalse(page.hasReservation());
+            assertFalse(coordinatorChargeRequested.get());
             assertThat(breaker.getUsed(), equalTo(0L));
-            page.closeBodyReleasable();
-            assertTrue(coordinatorChargeReleased.get());
         } finally {
             release(page, searchHits);
         }
     }
 
     /**
-     * Assert a page whose sources are all in a charged buffer holds no reservation when there is no coordinator charge to take over.
+     * Assert a page over the threshold by length is charged for its uncharged part, until the page is released, when that part alone is
+     * below the threshold and there is no coordinator charge.
+     */
+    public void testPageOverThresholdByLengthIsChargedForSmallUnchargedPart() {
+        CircuitBreaker breaker = newLimitedBreaker(ByteSizeValue.ofGb(1));
+        BytesReference chargedPart = chargedSource(between(100, 500));
+        BytesReference unchargedPart = jsonSource(between(1, 50));
+        BytesReference source = partlyChargedSource(chargedPart, unchargedPart);
+        SearchHit[] searchHits = { hitWithSource(source) };
+        long threshold = between(unchargedPart.length() + 1, source.length());
+        PaginatedHitSource.Response page = pageOf(searchHits);
+        try {
+            PaginatedHitSource.reserveHeldPage(breaker, "test", threshold, () -> null, page);
+            assertTrue(page.hasReservation());
+            assertThat(breaker.getUsed(), equalTo((long) unchargedPart.length()));
+            page.closeBodyReleasable();
+            assertThat(breaker.getUsed(), equalTo(0L));
+        } finally {
+            release(page, searchHits);
+        }
+    }
+
+    /**
+     * Assert a page over the threshold whose sources are all in a charged buffer holds no reservation and adds nothing on the breaker
+     * when there is no coordinator charge to take over.
      */
     public void testPageInChargedBufferHoldsNoReservationWithoutCoordinatorCharge() {
         CircuitBreaker breaker = newLimitedBreaker(ByteSizeValue.ofBytes(1));
-        SearchHit[] searchHits = { hitWithSource(chargedSource(between(1, 500))), hitWithSource(chargedSource(between(1, 500))) };
+        BytesReference first = chargedSource(between(1, 500));
+        BytesReference second = chargedSource(between(1, 500));
+        SearchHit[] searchHits = { hitWithSource(first), hitWithSource(second) };
         PaginatedHitSource.Response page = pageOf(searchHits);
         try {
-            PaginatedHitSource.reserveHeldPage(breaker, "test", between(0, 1000), () -> null, page);
+            PaginatedHitSource.reserveHeldPage(breaker, "test", between(0, first.length() + second.length()), () -> null, page);
             assertFalse(page.hasReservation());
             assertThat(breaker.getUsed(), equalTo(0L));
         } finally {
             release(page, searchHits);
         }
+    }
+
+    private static BytesReference partlyChargedSource(BytesReference chargedPart, BytesReference unchargedPart) {
+        return CompositeBytesReference.of(
+            randomBoolean() ? new BytesReference[] { chargedPart, unchargedPart } : new BytesReference[] { unchargedPart, chargedPart }
+        );
     }
 
     private static ReleasableBytesReference chargedSource(int length) {
