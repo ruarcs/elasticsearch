@@ -504,8 +504,8 @@ public class SearchResponseTests extends ESTestCase {
     }
 
     /**
-     * Assert a response read from a buffer made of a charged fragment and an uncharged one, with a source spanning both, is charged the
-     * length of the source's part in the charged fragment less than the same response read from an uncharged buffer.
+     * Assert a response read from a charged fragment followed by an uncharged one is charged for a source spanning both only the part of
+     * it that lies in the uncharged fragment.
      */
     public void testChargeReadResponseLeavesOutTheChargedPartOfASourceSpanningFragments() throws IOException {
         String source = jsonSource(between(16, 2048));

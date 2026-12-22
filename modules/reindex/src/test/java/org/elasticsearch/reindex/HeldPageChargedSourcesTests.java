@@ -110,6 +110,32 @@ public class HeldPageChargedSourcesTests extends ESTestCase {
     }
 
     /**
+     * Assert a page with a source partly in a charged buffer takes over the coordinator's fetch charge and adds nothing on the breaker,
+     * when the source's uncharged part is below the threshold.
+     */
+    public void testPageWithPartlyChargedSourceBelowThresholdTakesOverCoordinatorCharge() {
+        CircuitBreaker breaker = newLimitedBreaker(ByteSizeValue.ofBytes(1));
+        BytesReference chargedPart = chargedSource(between(1, 500));
+        BytesReference unchargedPart = jsonSource(between(1, 500));
+        BytesReference source = CompositeBytesReference.of(
+            randomBoolean() ? new BytesReference[] { chargedPart, unchargedPart } : new BytesReference[] { unchargedPart, chargedPart }
+        );
+        SearchHit[] searchHits = { hitWithSource(source) };
+        long threshold = unchargedPart.length() + between(1, 1000);
+        AtomicBoolean coordinatorChargeReleased = new AtomicBoolean();
+        PaginatedHitSource.Response page = pageOf(searchHits);
+        try {
+            PaginatedHitSource.reserveHeldPage(breaker, "test", threshold, () -> () -> coordinatorChargeReleased.set(true), page);
+            assertTrue(page.hasReservation());
+            assertThat(breaker.getUsed(), equalTo(0L));
+            page.closeBodyReleasable();
+            assertTrue(coordinatorChargeReleased.get());
+        } finally {
+            release(page, searchHits);
+        }
+    }
+
+    /**
      * Assert a page whose sources are all in a charged buffer holds no reservation when there is no coordinator charge to take over.
      */
     public void testPageInChargedBufferHoldsNoReservationWithoutCoordinatorCharge() {

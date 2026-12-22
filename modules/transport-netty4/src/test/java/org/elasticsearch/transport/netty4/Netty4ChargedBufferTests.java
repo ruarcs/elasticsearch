@@ -286,7 +286,7 @@ public class Netty4ChargedBufferTests extends ESTestCase {
      * Assert a source read from a response whose header arrived split across two network reads is charged to no holder, because every
      * buffer the response was read from is charged.
      */
-    public void testSourceIsBufferChargedWhenHeaderArrivesSplitAcrossReads() throws Exception {
+    public void testSourceHasNoUnchargedBytesWhenHeaderArrivesSplitAcrossReads() throws Exception {
         byte[] message = serializedResponse(randomByteArrayOfLength(between(40_000, 100_000)));
         Client client = newClient(false, true);
         List<Integer> chunks = new ArrayList<>();

@@ -12,6 +12,7 @@ package org.elasticsearch.common.bytes;
 import org.elasticsearch.common.io.stream.BytesStreamOutput;
 import org.elasticsearch.common.io.stream.ReleasableBytesStreamOutput;
 import org.elasticsearch.common.util.ByteArray;
+import org.elasticsearch.core.AbstractRefCounted;
 import org.elasticsearch.core.Releasable;
 import org.hamcrest.Matchers;
 
@@ -149,5 +150,59 @@ public class ReleasableBytesReferenceTests extends AbstractBytesReferenceTestCas
         p1.decRef();
         p2.decRef();
         assertEquals(2, releaseCount.get());
+    }
+
+    /**
+     * Assert a reference over a charged buffer has no uncharged bytes, in any slice of it, while an uncharged one reports its delegate's.
+     */
+    public void testUnchargedBytesIsZeroOnlyForChargedBuffer() {
+        int length = between(2, 500);
+        ReleasableBytesReference charged = new ReleasableBytesReference(
+            new BytesArray(randomByteArrayOfLength(length)),
+            AbstractRefCounted.of(() -> {}),
+            true
+        );
+        ReleasableBytesReference plain = ReleasableBytesReference.wrap(new BytesArray(randomByteArrayOfLength(length)));
+        int from = between(0, length - 1);
+        int sliceLength = between(1, length - from);
+        ReleasableBytesReference retainedSlice = charged.retainedSlice(from, sliceLength);
+        try {
+            assertThat(charged.unchargedBytes(), equalTo(0L));
+            assertThat(charged.slice(from, sliceLength).unchargedBytes(), equalTo(0L));
+            assertThat(retainedSlice.unchargedBytes(), equalTo(0L));
+            assertThat(plain.unchargedBytes(), equalTo((long) length));
+            assertThat(plain.slice(from, sliceLength).unchargedBytes(), equalTo((long) sliceLength));
+        } finally {
+            retainedSlice.decRef();
+            charged.decRef();
+            plain.decRef();
+        }
+    }
+
+    /**
+     * Assert an uncharged reference over a charged fragment followed by an uncharged one reports only the uncharged fragment's bytes in
+     * any slice of it, whether the slice is retained or not.
+     */
+    public void testUnchargedBytesOfSliceCountsOnlyTheBytesOutsideTheChargedFragment() {
+        int chargedLength = between(1, 200);
+        int plainLength = between(1, 200);
+        ReleasableBytesReference whole = ReleasableBytesReference.wrap(
+            CompositeBytesReference.of(
+                new ReleasableBytesReference(new BytesArray(randomByteArrayOfLength(chargedLength)), AbstractRefCounted.of(() -> {}), true),
+                ReleasableBytesReference.wrap(new BytesArray(randomByteArrayOfLength(plainLength)))
+            )
+        );
+        int from = between(0, chargedLength + plainLength - 1);
+        int sliceLength = between(1, chargedLength + plainLength - from);
+        long expected = Math.max(0, from + sliceLength - Math.max(from, chargedLength));
+        ReleasableBytesReference retainedSlice = whole.retainedSlice(from, sliceLength);
+        try {
+            assertThat(whole.unchargedBytes(), equalTo((long) plainLength));
+            assertThat(whole.slice(from, sliceLength).unchargedBytes(), equalTo(expected));
+            assertThat(retainedSlice.unchargedBytes(), equalTo(expected));
+        } finally {
+            retainedSlice.decRef();
+            whole.decRef();
+        }
     }
 }

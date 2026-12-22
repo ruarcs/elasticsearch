@@ -108,4 +108,11 @@ public class BytesArrayTests extends AbstractBytesReferenceTestCase {
         assertThat(e.getMessage(), equalTo("Index 9 out of bounds for length 9"));
     }
 
+    /**
+     * Assert a reference that doesn't say otherwise has all its bytes uncharged.
+     */
+    public void testUnchargedBytesIsTheLength() {
+        int length = between(0, 500);
+        assertThat(new BytesArray(randomByteArrayOfLength(length)).unchargedBytes(), equalTo((long) length));
+    }
 }
