@@ -149,7 +149,8 @@ public abstract class PaginatedHitSource {
      * Charges a local page's source bytes to {@code breaker} until the action releases the page, since its hits pin the transport
      * buffers past the search-side charges. Like {@code RemoteParseContext} for remote. Pages below {@code thresholdBytes} aren't
      * charged, so a very high {@code cluster.reindex.memory_accounting_threshold} turns this off. If the coordinator already charged
-     * the hits ({@code fetch[coordinator]}), that charge is taken over instead of charging them again.
+     * the hits ({@code fetch[coordinator]}), that charge is taken over instead of charging them again. A source whose network buffer is
+     * already charged adds nothing here, but the page still takes over the coordinator's charge so its hit overhead is held with the page.
      *
      * @throws CircuitBreakingException if the page does not fit, after releasing the hits
      */
@@ -161,17 +162,27 @@ public abstract class PaginatedHitSource {
         PaginatedHitSource.Response response
     ) {
         long bytes = 0;
+        boolean anySourceCharged = false;
         for (PaginatedHitSource.Hit hit : response.getHits()) {
             BytesReference source = hit.getSource();
-            if (source != null && ReleasableBytesReference.isBufferCharged(source) == false) {
+            if (source == null) {
+                continue;
+            }
+            if (ReleasableBytesReference.isBufferCharged(source)) {
+                anySourceCharged = true;
+            } else {
                 bytes += source.length();
             }
         }
-        if (bytes == 0 || bytes < thresholdBytes) {
+        final boolean addsCharge = bytes != 0 && bytes >= thresholdBytes;
+        if (addsCharge == false && anySourceCharged == false) {
             return;
         }
         Releasable reservation = coordinatorCharge.get();
         if (reservation == null) {
+            if (addsCharge == false) {
+                return;
+            }
             reservation = reserveOnBreaker(breaker, label, bytes, response);
         }
         response.setBodyReleasable(reservation);
