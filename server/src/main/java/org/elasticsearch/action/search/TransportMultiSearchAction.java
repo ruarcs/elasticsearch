@@ -315,7 +315,7 @@ public class TransportMultiSearchAction extends HandledTransportAction<MultiSear
      *   <li>Stored {@link DocumentField} values — sized via {@link #estimateValueBytes}
      *       per value per hit; complements the structural overhead in {@link #PER_FIELD_OVERHEAD}.</li>
      * </ul>
-     * Estimates use stored {@link SearchHit#rawSourceLength()} and never call
+     * Estimates use the stored {@link SearchHit#unchargedSourceLength()} and never call
      * {@link SearchHit#getSourceRef()}, which can decompress and mutate {@code _source}.
      * <p>
      * <strong>Post-materialization limitation:</strong> estimation runs after the sub-search

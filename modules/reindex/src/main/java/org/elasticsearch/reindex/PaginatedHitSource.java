@@ -151,6 +151,9 @@ public abstract class PaginatedHitSource {
      * charged, so a very high {@code cluster.reindex.memory_accounting_threshold} turns this off. If the coordinator already charged
      * the hits ({@code fetch[coordinator]}), that charge is taken over instead of charging them again. A source whose network buffer is
      * already charged adds nothing here, but the page still takes over the coordinator's charge so its hit overhead is held with the page.
+     * With {@code indices.breaker.request.charge_allocated_buffer_bytes} on, a page whose sources are marked as charged in their network
+     * buffer takes over that charge even when the bytes it would add are below the threshold, because the buffer already carries the source
+     * bytes and the takeover is what keeps the hit overhead charged.
      *
      * @throws CircuitBreakingException if the page does not fit, after releasing the hits
      */
