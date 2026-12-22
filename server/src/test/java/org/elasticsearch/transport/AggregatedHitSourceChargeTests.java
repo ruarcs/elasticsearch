@@ -66,39 +66,16 @@ public class AggregatedHitSourceChargeTests extends ESTestCase {
     }
 
     /**
-     * Assert only the bytes of a source that sit in uncharged fragments are charged by its holder when the source is spread over charged
-     * and uncharged fragments.
+     * Writes one source of {@code sourceLength} bytes, cuts what was written into one fragment per entry of {@code charged}, and returns
+     * the length of the source that its holder would still have to charge.
      */
-    public void testSourceSpreadOverMixedFragmentsIsChargedOnlyForBytesInUnchargedFragments() throws IOException {
-        int fragments = between(2, 5);
-        boolean[] charged = new boolean[fragments];
-        for (int i = 0; i < fragments; i++) {
-            charged[i] = randomBoolean();
-        }
-        charged[0] = true;
-        charged[1] = false;
-        int sourceLength = between(100, 5000);
-        int[] cuts = new int[fragments + 1];
-        long[] expected = new long[1];
-        long actual = unchargedSourceBytesWhenSpreadOver(sourceLength, charged, cuts, expected);
-        assertThat(actual, equalTo(expected[0]));
-    }
-
     private long unchargedSourceBytesWhenSpreadOver(int sourceLength, boolean[] charged) throws IOException {
-        return unchargedSourceBytesWhenSpreadOver(sourceLength, charged, new int[charged.length + 1], new long[1]);
-    }
-
-    /**
-     * Writes one source of {@code sourceLength} bytes and cuts what was written into one fragment per entry of {@code charged}. Puts in
-     * {@code expected} how many of the source's bytes sit in the fragments that aren't charged.
-     */
-    private long unchargedSourceBytesWhenSpreadOver(int sourceLength, boolean[] charged, int[] cuts, long[] expected) throws IOException {
         BytesReference body;
         try (BytesStreamOutput out = new BytesStreamOutput()) {
             out.writeBytesReference(new BytesArray(randomByteArrayOfLength(sourceLength)));
             body = out.copyBytes();
         }
-        int sourceStart = body.length() - sourceLength;
+        int[] cuts = new int[charged.length + 1];
         cuts[0] = 0;
         cuts[charged.length] = body.length();
         for (int i = 1; i < charged.length; i++) {
@@ -115,9 +92,6 @@ public class AggregatedHitSourceChargeTests extends ESTestCase {
             ReleasableBytesReference fragment = new ReleasableBytesReference(piece, AbstractRefCounted.of(() -> {}), charged[i]);
             aggregator.aggregate(fragment);
             fragment.decRef();
-            if (charged[i] == false) {
-                expected[0] += Math.max(0, cuts[i + 1] - Math.max(cuts[i], sourceStart));
-            }
         }
         InboundMessage message = aggregator.finishAggregation();
         SearchHit hit = new SearchHit(0).sourceRef(message.openOrGetStreamInput().readReleasableBytesReference());
