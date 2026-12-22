@@ -103,7 +103,8 @@ public class TransportMultiSearchAction extends HandledTransportAction<MultiSear
      *   <li>{@code SearchShardTarget} + {@code ShardId} + index-name String (amortised) ≈ 96 B</li>
      *   <li>Miscellaneous per-hit padding ≈ 40 B</li>
      * </ul>
-     * Source bytes are measured precisely via {@link SearchHit#rawSourceLength()}.
+     * Source bytes are measured precisely via {@link SearchHit#unchargedSourceLength()}, which leaves out a source whose network buffer
+     * is already charged until it is released.
      * Field entries are counted separately via {@link #PER_FIELD_OVERHEAD}.
      * Sort values ({@link org.elasticsearch.search.SearchSortValues}) are charged separately in
      * {@link #estimateHitBytes} when present.
@@ -521,7 +522,7 @@ public class TransportMultiSearchAction extends HandledTransportAction<MultiSear
      */
     static long estimateHitBytes(SearchHit hit, CountingStreamOutput counter) {
         long bytes = PER_HIT_OBJECT_OVERHEAD;
-        bytes += hit.rawSourceLength();
+        bytes += hit.unchargedSourceLength();
         bytes += (long) (hit.getDocumentFields().size() + hit.getMetadataFields().size()) * PER_FIELD_OVERHEAD;
         for (DocumentField field : hit.getDocumentFields().values()) {
             for (Object value : field.getValues()) {
