@@ -165,20 +165,20 @@ public abstract class PaginatedHitSource {
         PaginatedHitSource.Response response
     ) {
         long bytes = 0;
-        boolean anySourceCharged = false;
+        boolean anyBufferCharged = false;
         for (PaginatedHitSource.Hit hit : response.getHits()) {
             BytesReference source = hit.getSource();
             if (source == null) {
                 continue;
             }
             if (ReleasableBytesReference.isBufferCharged(source)) {
-                anySourceCharged = true;
+                anyBufferCharged = true;
             } else {
                 bytes += source.length();
             }
         }
         final boolean addsCharge = bytes != 0 && bytes >= thresholdBytes;
-        if (addsCharge == false && anySourceCharged == false) {
+        if (addsCharge == false && anyBufferCharged == false) {
             return;
         }
         Releasable reservation = coordinatorCharge.get();
