@@ -55,6 +55,7 @@ import org.elasticsearch.common.breaker.NoopCircuitBreaker;
 import org.elasticsearch.common.breaker.TrackingCircuitBreaker;
 import org.elasticsearch.common.bytes.BytesArray;
 import org.elasticsearch.common.bytes.BytesReference;
+import org.elasticsearch.common.bytes.ReleasableBytesReference;
 import org.elasticsearch.common.settings.ClusterSettings;
 import org.elasticsearch.common.settings.Settings;
 import org.elasticsearch.common.unit.ByteSizeValue;
@@ -63,6 +64,7 @@ import org.elasticsearch.common.util.PageCacheRecycler;
 import org.elasticsearch.common.util.concurrent.AbstractRunnable;
 import org.elasticsearch.common.util.concurrent.EsExecutors;
 import org.elasticsearch.common.util.concurrent.EsRejectedExecutionException;
+import org.elasticsearch.core.AbstractRefCounted;
 import org.elasticsearch.core.CheckedConsumer;
 import org.elasticsearch.core.Releasable;
 import org.elasticsearch.core.TimeValue;
@@ -865,6 +867,22 @@ public class AsyncBulkByPaginatedSearchActionTests extends ESTestCase {
         } else {
             assertBulkReservation(false, false);
         }
+    }
+
+    /**
+     * Assert a bulk leaves out the source it shares with a page whose sources are all in charged buffers and which took over a
+     * coordinator charge.
+     */
+    public void testBulkDoesNotReserveSourceSharedWithFullyChargedPageWithCoordinatorCharge() throws Exception {
+        assertBulkReservationForFullyChargedPage(true);
+    }
+
+    /**
+     * Assert a bulk leaves out the source it shares with a page whose sources are all in charged buffers, the same as when the page
+     * took over a coordinator charge, when there is no coordinator charge.
+     */
+    public void testBulkDoesNotReserveSourceSharedWithFullyChargedPageWithoutCoordinatorCharge() throws Exception {
+        assertBulkReservationForFullyChargedPage(false);
     }
 
     private void assertBulkReservation(boolean pageReserved, boolean copySource) throws Exception {
@@ -3631,5 +3649,53 @@ public class AsyncBulkByPaginatedSearchActionTests extends ESTestCase {
             randomBoolean() ? randomAlphaOfLength(5) : null,
             randomTimeValue()
         );
+    }
+
+    private void assertBulkReservationForFullyChargedPage(boolean coordinatorCharge) throws Exception {
+        boolean usePit = configurePitOrScroll();
+        useMemoryAccountingThreshold(ByteSizeValue.ofKb(1));
+        AtomicLong bulkReserved = new AtomicLong();
+        CircuitBreaker breaker = new NoopCircuitBreaker("test") {
+            @Override
+            public void addEstimateBytesAndMaybeBreak(long bytes, String label) {
+                bulkReserved.addAndGet(bytes);
+            }
+        };
+        DummyAsyncBulkByPaginatedSearchAction action = new DummyAsyncBulkByPaginatedSearchAction(
+            testTask,
+            TimeValue.ZERO,
+            breaker,
+            "test_bulk_batch"
+        ) {
+            @Override
+            protected RequestWrapper<?> buildRequest(Hit doc) {
+                return wrap(new IndexRequest("test").id(doc.getId()).source(doc.getSource(), doc.getXContentType()));
+            }
+        };
+
+        int sourceBytes = Math.toIntExact(reindexSettings.getMemoryAccountingThresholdInBytes()) + between(0, 100);
+        List<PaginatedHitSource.BasicHit> hits = List.of(
+            new PaginatedHitSource.BasicHit("idx", "1", -1).setSource(chargedSource(sourceBytes), XContentType.JSON),
+            new PaginatedHitSource.BasicHit("idx", "2", -1).setSource(chargedSource(sourceBytes), XContentType.JSON)
+        );
+        testRequest.setMaxDocs(hits.size());
+
+        PaginatedHitSource.Response response = createPaginatedResponse(usePit, false, emptyList(), hits.size(), hits, null, null);
+        // The page's own breaker is a no-op because a fully charged page adds nothing to it
+        PaginatedHitSource.reserveHeldPage(
+            new NoopCircuitBreaker("page"),
+            "page",
+            reindexSettings.getMemoryAccountingThresholdInBytes(),
+            () -> coordinatorCharge ? () -> {} : null,
+            response
+        );
+        simulatePaginatedResponse(action, System.nanoTime(), 0, response, usePit);
+
+        assertBusy(() -> assertEquals(1, client.bulksAttempts.get()));
+        assertEquals(client.lastBulk.get().estimatedSizeInBytes() - 2L * sourceBytes, bulkReserved.get());
+    }
+
+    private static BytesReference chargedSource(int length) {
+        return new ReleasableBytesReference(new BytesArray(new byte[length]), AbstractRefCounted.of(() -> {}), true);
     }
 }

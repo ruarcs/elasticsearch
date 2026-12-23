@@ -9,8 +9,10 @@
 
 package org.elasticsearch.transport;
 
+import org.elasticsearch.TransportVersion;
 import org.elasticsearch.cluster.node.DiscoveryNode;
 import org.elasticsearch.cluster.node.DiscoveryNodeUtils;
+import org.elasticsearch.cluster.node.VersionInformation;
 import org.elasticsearch.common.settings.ClusterSettings;
 import org.elasticsearch.common.settings.Settings;
 import org.elasticsearch.common.util.concurrent.DeterministicTaskQueue;
@@ -18,6 +20,8 @@ import org.elasticsearch.indices.breaker.HierarchyCircuitBreakerService;
 import org.elasticsearch.tasks.TaskManager;
 import org.elasticsearch.test.ESTestCase;
 import org.elasticsearch.test.transport.CapturingTransport;
+import org.elasticsearch.test.transport.MockTransportService;
+import org.elasticsearch.threadpool.TestThreadPool;
 import org.elasticsearch.threadpool.ThreadPool;
 
 import java.util.ArrayList;
@@ -52,6 +56,36 @@ public class TransportServiceChargeAllocatedBufferBytesTests extends ESTestCase 
         clusterSettings.applySettings(chargeSettings(initial == false));
         clusterSettings.applySettings(chargeSettings(initial));
         assertThat(transport.values, contains(initial, initial == false, initial));
+    }
+
+    /**
+     * Assert the setting reaches the real transport behind a {@link MockTransportService}, from the node settings and from every
+     * cluster settings update, so a test cluster that keeps the mock transport charges buffers when the setting is on.
+     */
+    public void testSettingReachesTransportBehindMockTransportService() {
+        ThreadPool threadPool = new TestThreadPool(getTestName());
+        try {
+            ClusterSettings clusterSettings = new ClusterSettings(chargeSettings(true), ClusterSettings.BUILT_IN_CLUSTER_SETTINGS);
+            try (
+                MockTransportService service = MockTransportService.createNewService(
+                    chargeSettings(true),
+                    VersionInformation.CURRENT,
+                    TransportVersion.current(),
+                    threadPool,
+                    clusterSettings
+                )
+            ) {
+                TcpTransport transport = (TcpTransport) service.getOriginalTransport();
+                TcpChannel clientChannel = new FakeTcpChannel(false);
+                assertNotNull(transport.allocatedBufferBreaker(clientChannel));
+                clusterSettings.applySettings(chargeSettings(false));
+                assertNull(transport.allocatedBufferBreaker(clientChannel));
+                clusterSettings.applySettings(chargeSettings(true));
+                assertNotNull(transport.allocatedBufferBreaker(clientChannel));
+            }
+        } finally {
+            terminate(threadPool);
+        }
     }
 
     private static Settings chargeSettings(boolean charge) {

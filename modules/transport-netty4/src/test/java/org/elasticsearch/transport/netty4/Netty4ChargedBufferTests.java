@@ -182,8 +182,8 @@ public class Netty4ChargedBufferTests extends ESTestCase {
     }
 
     /**
-     * Assert the breaker returns to zero once a response aggregated from several network reads is closed, with and without TLS, and that
-     * what it held while the message was held is the per-fragment reservation plus the allocated size of every read buffer.
+     * Assert the breaker returns to zero once a response aggregated from several network reads is closed, with and without TLS, and that,
+     * while the response is held, the breaker also has the allocated size of every read buffer.
      */
     public void testChargeBalancesAfterResponseAggregatedFromSeveralReadsIsClosed() throws Exception {
         boolean tls = randomBoolean();
@@ -410,6 +410,7 @@ public class Netty4ChargedBufferTests extends ESTestCase {
     }
 
     private Client newClient(boolean tls, boolean charge) throws Exception {
+        assumeFalse("the TLS client uses InsecureTrustManagerFactory, which is not FIPS compliant", tls && inFipsJvm());
         return onTransportThread(() -> new Client(tls, charge));
     }
 

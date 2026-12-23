@@ -32,9 +32,7 @@ import org.elasticsearch.common.time.DateFormatter;
 import org.elasticsearch.common.unit.ByteSizeValue;
 import org.elasticsearch.common.util.BigArrays;
 import org.elasticsearch.common.util.LimitedBreaker;
-import org.elasticsearch.core.AbstractRefCounted;
 import org.elasticsearch.core.Nullable;
-import org.elasticsearch.core.Releasable;
 import org.elasticsearch.core.Tuple;
 import org.elasticsearch.index.Index;
 import org.elasticsearch.index.mapper.DateFieldMapper;
@@ -1783,54 +1781,6 @@ public class SearchResponseMergerTests extends ESTestCase {
         // everyItem also passes on an empty list.
         assertThat(breaker.charged, not(empty()));
         assertThat(breaker.released, not(empty()));
-    }
-
-    /**
-     * Assert the estimate of a hit includes the length of an unmarked source and nothing for a source in a buffer that is already
-     * charged.
-     */
-    public void testEstimateHitBytesLeavesOutSourceInChargedBuffer() {
-        BytesArray source = new BytesArray(randomByteArrayOfLength(between(1, 2000)));
-        SearchHit withoutSource = new SearchHit(0, "id");
-        SearchHit plain = new SearchHit(0, "id").sourceRef(source);
-        SearchHit charged = new SearchHit(0, "id").sourceRef(new ReleasableBytesReference(source, AbstractRefCounted.of(() -> {}), true));
-        try {
-            long base = SearchResponseMerger.estimateHitBytes(new SearchHit[] { withoutSource }, Set.of());
-            assertThat(SearchResponseMerger.estimateHitBytes(new SearchHit[] { plain }, Set.of()), equalTo(base + source.length()));
-            assertThat(SearchResponseMerger.estimateHitBytes(new SearchHit[] { charged }, Set.of()), equalTo(base));
-        } finally {
-            withoutSource.decRef();
-            plain.decRef();
-            charged.decRef();
-        }
-    }
-
-    /**
-     * Assert a single remote cluster's hits are charged for the sources that aren't in a charged buffer only, since the buffer's charge
-     * covers the others.
-     */
-    public void testChargeRemoteHitsLeavesOutSourcesInChargedBuffer() {
-        BytesArray plainSource = new BytesArray(randomByteArrayOfLength(between(1, 2000)));
-        BytesArray chargedSource = new BytesArray(randomByteArrayOfLength(between(1, 2000)));
-        SearchHit[] hits = {
-            new SearchHit(0, "plain").sourceRef(plainSource),
-            new SearchHit(1, "charged").sourceRef(new ReleasableBytesReference(chargedSource, AbstractRefCounted.of(() -> {}), true)) };
-        SearchHit[] withoutSources = { new SearchHit(0, "plain"), new SearchHit(1, "charged") };
-        SearchHits remote = new SearchHits(hits, new TotalHits(2, TotalHits.Relation.EQUAL_TO), 1f);
-        SearchHits remoteWithoutSources = new SearchHits(withoutSources, new TotalHits(2, TotalHits.Relation.EQUAL_TO), 1f);
-        CircuitBreaker breaker = newLimitedBreaker(ByteSizeValue.ofGb(1));
-        CircuitBreaker baseBreaker = newLimitedBreaker(ByteSizeValue.ofGb(1));
-        try {
-            Releasable charge = TransportSearchAction.chargeRemoteHits(remote, breaker);
-            Releasable baseCharge = TransportSearchAction.chargeRemoteHits(remoteWithoutSources, baseBreaker);
-            assertThat(breaker.getUsed(), equalTo(baseBreaker.getUsed() + plainSource.length()));
-            charge.close();
-            baseCharge.close();
-            assertThat(breaker.getUsed(), equalTo(0L));
-        } finally {
-            remote.decRef();
-            remoteWithoutSources.decRef();
-        }
     }
 
     /**

@@ -367,40 +367,32 @@ public class TransportMultiSearchActionTests extends ESTestCase {
     }
 
     /**
-     * Assert the multi-search estimate counts the length of a source that isn't in a charged buffer and nothing for one that is, on the
-     * hit and on its inner hit.
+     * Assert the multi-search estimate counts the length of a source that isn't in a charged buffer, nothing for one that is, and only the
+     * uncharged part of one that spans both, on the hit and on its inner hits.
      */
     public void testEstimateHitsLeavesOutSourcesInChargedBuffers() throws Exception {
         boolean outerCharged = randomBoolean();
         boolean innerCharged = randomBoolean();
         BytesArray outerSource = new BytesArray(randomByteArrayOfLength(between(1, 2000)));
         BytesArray innerSource = new BytesArray(randomByteArrayOfLength(between(1, 2000)));
-        SearchHit inner = new SearchHit(0, "inner").sourceRef(sourceMaybeInChargedBuffer(innerSource, innerCharged));
-        SearchHit outer = new SearchHit(0, "outer").sourceRef(sourceMaybeInChargedBuffer(outerSource, outerCharged));
-        outer.setInnerHits(Map.of("nested", new SearchHits(new SearchHit[] { inner }, new TotalHits(1, TotalHits.Relation.EQUAL_TO), 1f)));
-        long expectedSourceBytes = (outerCharged ? 0 : outerSource.length()) + (innerCharged ? 0 : innerSource.length());
-        assertEstimateBytes(
-            outer,
-            TransportMultiSearchAction.BASE_RESPONSE_OVERHEAD + 2 * TransportMultiSearchAction.PER_HIT_OBJECT_OVERHEAD + expectedSourceBytes
-        );
-    }
-
-    /**
-     * Assert the multi-search estimate counts only the part of a source that lies outside a charged buffer, when the source spans a
-     * charged fragment and an uncharged one.
-     */
-    public void testEstimateHitsCountsOnlyTheUnchargedPartOfASourceSpanningFragments() throws Exception {
-        boolean chargedFirst = randomBoolean();
         BytesArray chargedPart = new BytesArray(randomByteArrayOfLength(between(1, 2000)));
         BytesArray unchargedPart = new BytesArray(randomByteArrayOfLength(between(1, 2000)));
-        BytesReference source = CompositeBytesReference.of(
-            chargedFirst
+        BytesReference spanningSource = CompositeBytesReference.of(
+            randomBoolean()
                 ? new BytesReference[] { sourceMaybeInChargedBuffer(chargedPart, true), unchargedPart }
                 : new BytesReference[] { unchargedPart, sourceMaybeInChargedBuffer(chargedPart, true) }
         );
+        SearchHit inner = new SearchHit(0, "inner").sourceRef(sourceMaybeInChargedBuffer(innerSource, innerCharged));
+        SearchHit spanning = new SearchHit(1, "spanning").sourceRef(spanningSource);
+        SearchHit outer = new SearchHit(0, "outer").sourceRef(sourceMaybeInChargedBuffer(outerSource, outerCharged));
+        outer.setInnerHits(
+            Map.of("nested", new SearchHits(new SearchHit[] { inner, spanning }, new TotalHits(2, TotalHits.Relation.EQUAL_TO), 1f))
+        );
+        long expectedSourceBytes = (outerCharged ? 0 : outerSource.length()) + (innerCharged ? 0 : innerSource.length()) + unchargedPart
+            .length();
         assertEstimateBytes(
-            new SearchHit(0, "id").sourceRef(source),
-            TransportMultiSearchAction.BASE_RESPONSE_OVERHEAD + TransportMultiSearchAction.PER_HIT_OBJECT_OVERHEAD + unchargedPart.length()
+            outer,
+            TransportMultiSearchAction.BASE_RESPONSE_OVERHEAD + 3 * TransportMultiSearchAction.PER_HIT_OBJECT_OVERHEAD + expectedSourceBytes
         );
     }
 

@@ -21,6 +21,7 @@ import org.elasticsearch.test.ESTestCase;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -33,45 +34,22 @@ import static org.hamcrest.Matchers.equalTo;
 public class HeldPageChargedSourcesTests extends ESTestCase {
 
     /**
-     * Assert a page that has sources in a charged buffer and sources that aren't is charged for the sources that aren't, until the page
-     * is released.
+     * Assert a page is charged only for the parts of its sources that lie outside a charged buffer, until the page is released, whether
+     * a source is wholly in one, wholly outside one, or spans both.
      */
     public void testPageIsChargedOnlyForSourcesNotInChargedBuffer() {
         CircuitBreaker breaker = newLimitedBreaker(ByteSizeValue.ofGb(1));
         int plainLength = between(1, 500);
-        SearchHit[] searchHits = { hitWithSource(chargedSource(between(1, 500))), hitWithSource(jsonSource(plainLength)) };
-        if (randomBoolean()) {
-            SearchHit swap = searchHits[0];
-            searchHits[0] = searchHits[1];
-            searchHits[1] = swap;
-        }
-        PaginatedHitSource.Response page = pageOf(searchHits);
-        try {
-            PaginatedHitSource.reserveHeldPage(breaker, "test", 0, () -> null, page);
-            assertThat(breaker.getUsed(), equalTo((long) jsonSource(plainLength).length()));
-            page.closeBodyReleasable();
-            assertThat(breaker.getUsed(), equalTo(0L));
-        } finally {
-            release(page, searchHits);
-        }
-    }
-
-    /**
-     * Assert a page is charged only for the part of a source that lies outside a charged buffer, until the page is released, when the
-     * source spans a charged fragment and an uncharged one.
-     */
-    public void testPageIsChargedOnlyForTheUnchargedPartOfASourceSpanningFragments() {
-        CircuitBreaker breaker = newLimitedBreaker(ByteSizeValue.ofGb(1));
-        BytesReference chargedPart = chargedSource(between(1, 500));
         BytesReference unchargedPart = jsonSource(between(1, 500));
-        BytesReference source = CompositeBytesReference.of(
-            randomBoolean() ? new BytesReference[] { chargedPart, unchargedPart } : new BytesReference[] { unchargedPart, chargedPart }
-        );
-        SearchHit[] searchHits = { hitWithSource(source) };
+        SearchHit[] searchHits = {
+            hitWithSource(chargedSource(between(1, 500))),
+            hitWithSource(jsonSource(plainLength)),
+            hitWithSource(partlyChargedSource(chargedSource(between(1, 500)), unchargedPart)) };
+        shuffleHits(searchHits);
         PaginatedHitSource.Response page = pageOf(searchHits);
         try {
             PaginatedHitSource.reserveHeldPage(breaker, "test", 0, () -> null, page);
-            assertThat(breaker.getUsed(), equalTo((long) unchargedPart.length()));
+            assertThat(breaker.getUsed(), equalTo((long) jsonSource(plainLength).length() + unchargedPart.length()));
             page.closeBodyReleasable();
             assertThat(breaker.getUsed(), equalTo(0L));
         } finally {
@@ -159,10 +137,10 @@ public class HeldPageChargedSourcesTests extends ESTestCase {
     }
 
     /**
-     * Assert a page over the threshold whose sources are all in a charged buffer holds no reservation and adds nothing on the breaker
-     * when there is no coordinator charge to take over.
+     * Assert a page over the threshold whose sources are all in a charged buffer reports a reservation and adds nothing on the breaker
+     * when there is no coordinator charge to take over, so the bulk treats its sources as already reserved.
      */
-    public void testPageInChargedBufferHoldsNoReservationWithoutCoordinatorCharge() {
+    public void testPageInChargedBufferHoldsReservationAddingNothingWithoutCoordinatorCharge() {
         CircuitBreaker breaker = newLimitedBreaker(ByteSizeValue.ofBytes(1));
         BytesReference first = chargedSource(between(1, 500));
         BytesReference second = chargedSource(between(1, 500));
@@ -170,11 +148,19 @@ public class HeldPageChargedSourcesTests extends ESTestCase {
         PaginatedHitSource.Response page = pageOf(searchHits);
         try {
             PaginatedHitSource.reserveHeldPage(breaker, "test", between(0, first.length() + second.length()), () -> null, page);
-            assertFalse(page.hasReservation());
+            assertTrue(page.hasReservation());
+            assertThat(breaker.getUsed(), equalTo(0L));
+            page.closeBodyReleasable();
             assertThat(breaker.getUsed(), equalTo(0L));
         } finally {
             release(page, searchHits);
         }
+    }
+
+    private static void shuffleHits(SearchHit[] searchHits) {
+        List<SearchHit> shuffled = new ArrayList<>(Arrays.asList(searchHits));
+        Collections.shuffle(shuffled, random());
+        shuffled.toArray(searchHits);
     }
 
     private static BytesReference partlyChargedSource(BytesReference chargedPart, BytesReference unchargedPart) {

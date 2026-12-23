@@ -28,8 +28,8 @@ import java.util.Collection;
 import static org.elasticsearch.test.hamcrest.ElasticsearchAssertions.assertAcked;
 
 /**
- * Runs a reindex over a TLS transport between two real nodes, from a node with a limit on its REQUEST breaker, and checks whether the
- * page of hits it holds trips that limit.
+ * Runs a reindex over a TLS transport between two real nodes, from a node with a limit on its REQUEST breaker, and checks that the
+ * charge for the allocated size of the read buffers counts against that limit.
  */
 @ClusterScope(scope = Scope.TEST, numDataNodes = 2, numClientNodes = 0, supportsDedicatedMasters = false)
 public class HeldReindexPageRequestBreakerIT extends SecurityIntegTestCase {
@@ -38,11 +38,12 @@ public class HeldReindexPageRequestBreakerIT extends SecurityIntegTestCase {
     private long sourceBytes;
 
     /**
-     * Assert a reindex whose page of hits is read over TLS is rejected by the request breaker when the setting is on and is not when it
-     * is off, for a limit of 1.5 times the source bytes, and that it is not rejected when the setting is on and the limit is 3 times the
-     * source bytes.
+     * Assert a reindex whose response is read over TLS is rejected by the request breaker when the setting is on and is not when it is
+     * off, for a limit of 1.5 times the source bytes, and that it is not rejected when the setting is on and the limit is 3 times the
+     * source bytes. The tight limit is below what the response needs on arrival with the setting on, so this shows the read charge
+     * counts against the limit and not how the held page is charged.
      */
-    public void testPageHeldFromAnotherNodeTripsOnlyWhenSettingIsOnAndLimitIsBetween() throws Exception {
+    public void testReadChargeTripsRequestBreakerOnlyWhenSettingIsOn() throws Exception {
         indexLargeDocs();
         updateClusterSettings(Settings.builder().put(ReindexSettings.REINDEX_MEMORY_ACCOUNTING_THRESHOLD_SETTING.getKey(), "1kb"));
 
