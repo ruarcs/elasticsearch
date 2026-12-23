@@ -117,21 +117,28 @@ public class Netty4Utils {
         return new ReleasableBytesReference(toBytesReference(buffer), toRefCounted(buffer));
     }
 
+    /** The category the held usage metric reports the charge for client channel read buffers under. */
+    private static final String READ_BUFFER_LABEL = "network_read_buffer";
+
     /**
      * Like {@link #toReleasableBytesReference(ByteBuf)}, but when {@code breaker} isn't null it is charged the buffer's allocated size now,
      * without breaking, and gets it back when the buffer is released for the last time. The result is marked as buffer charged.
+     * The charge is the buffer's whole allocation, not just the bytes in it. {@code NettyByteBufSizer} may have shrunk the capacity, but
+     * the pool memory is still held, and {@code writerIndex() + maxFastWritableBytes()} still counts it.
      */
     public static ReleasableBytesReference toReleasableBytesReference(final ByteBuf buffer, @Nullable CircuitBreaker breaker) {
         if (breaker == null) {
             return toReleasableBytesReference(buffer);
         }
         final BytesReference bytes = toBytesReference(buffer);
-        // A pooled buffer that the sizer has shrunk still occupies its pool allocation, which this gives.
         final long chargedBytes = (long) buffer.writerIndex() + buffer.maxFastWritableBytes();
-        breaker.addWithoutBreaking(chargedBytes);
+        breaker.addWithoutBreaking(chargedBytes, READ_BUFFER_LABEL);
         final RefCounted refCounted = AbstractRefCounted.of(() -> {
-            buffer.release();
-            breaker.addWithoutBreaking(-chargedBytes);
+            try {
+                buffer.release();
+            } finally {
+                breaker.addWithoutBreaking(-chargedBytes, READ_BUFFER_LABEL);
+            }
         });
         return new ReleasableBytesReference(bytes, refCounted, true);
     }

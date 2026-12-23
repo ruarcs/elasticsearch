@@ -167,9 +167,9 @@ public interface BytesReference extends Comparable<BytesReference>, ToXContentFr
     long ramBytesUsed();
 
     /**
-     * The number of bytes of this reference whose memory is not already charged to a circuit breaker through the network buffer they
-     * were read into. It is {@link #length()} unless the bytes are a slice of a buffer that is charged until it is released, so a holder
-     * that keeps this reference alive charges only these bytes. Unlike {@link #ramBytesUsed()}, it counts the bytes this reference
+     * The number of bytes of this reference that no network buffer charge covers. It is {@link #length()} unless the bytes lie in a network
+     * buffer that is charged to a circuit breaker until it is released, so a holder that keeps this reference alive charges only these
+     * bytes. Unlike {@link #ramBytesUsed()}, it counts the bytes this reference
      * covers rather than the memory behind them.
      */
     default long unchargedBytes() {
