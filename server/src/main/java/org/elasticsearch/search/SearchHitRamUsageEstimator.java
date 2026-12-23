@@ -22,7 +22,7 @@ import java.util.Deque;
 import java.util.Map;
 
 /**
- * Estimates the heap of a {@link SearchHit} that isn't already charged through its network buffer, so the bytes of a source that
+ * Estimates the heap of a {@link SearchHit} that isn't already charged through its buffer, so the bytes of a source that
  * lie in a charged buffer are left out. Not every field is counted, and the value can grow as the hit
  * materializes more of itself, so a caller charging a breaker must release the amount it charged, never a fresh estimate.
  */
@@ -94,16 +94,16 @@ public final class SearchHitRamUsageEstimator {
     }
 
     /**
-     * The bytes of the source of {@code hit} and of its inner hits at every level that lie in network buffers already charged to a
+     * The bytes of the source of {@code hit} and of its inner hits at every level that lie in buffers already charged to a
      * circuit breaker, so a caller that charges the bytes the hit was read from can leave these out.
      */
-    public static long bufferChargedSourceBytes(SearchHit hit) {
+    public static long alreadyChargedSourceBytes(SearchHit hit) {
         long bytes = hit.rawSourceLength() - hit.unchargedSourceLength();
         Map<String, SearchHits> innerHits = hit.getInnerHits();
         if (innerHits != null) {
             for (SearchHits innerHitsForKey : innerHits.values()) {
                 for (SearchHit innerHit : innerHitsForKey.getHits()) {
-                    bytes += bufferChargedSourceBytes(innerHit);
+                    bytes += alreadyChargedSourceBytes(innerHit);
                 }
             }
         }

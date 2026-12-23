@@ -104,7 +104,7 @@ public class TransportMultiSearchAction extends HandledTransportAction<MultiSear
      *   <li>Miscellaneous per-hit padding ≈ 40 B</li>
      * </ul>
      * Source bytes are measured precisely via {@link SearchHit#unchargedSourceLength()}, which leaves out the bytes of a source that lie in
-     * network buffers already charged until they are released.
+     * buffers already charged until they are released.
      * Field entries are counted separately via {@link #PER_FIELD_OVERHEAD}.
      * Sort values ({@link org.elasticsearch.search.SearchSortValues}) are charged separately in
      * {@link #estimateHitBytes} when present.

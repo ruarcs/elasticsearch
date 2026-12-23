@@ -149,8 +149,8 @@ public abstract class PaginatedHitSource {
      * Charges a local page's source bytes to {@code breaker} until the action releases the page, since its hits pin the transport
      * buffers past the search-side charges. Like {@code RemoteParseContext} for remote. Pages below {@code thresholdBytes} aren't
      * charged, so a very high {@code cluster.reindex.memory_accounting_threshold} turns this off. If the coordinator already charged
-     * the hits ({@code fetch[coordinator]}), that charge is taken over instead of charging them again. Only bytes outside
-     * network buffers that are already charged are added to the breaker.
+     * the hits ({@code fetch[coordinator]}), that charge is taken over instead of charging them again. Only the bytes
+     * that no existing charge covers are reserved.
      *
      * @throws CircuitBreakingException if the page does not fit, after releasing the hits
      */
@@ -161,16 +161,16 @@ public abstract class PaginatedHitSource {
         Supplier<Releasable> coordinatorCharge,
         PaginatedHitSource.Response response
     ) {
-        long sourceBytes = 0;
+        long bytes = 0;
         long unchargedBytes = 0;
         for (PaginatedHitSource.Hit hit : response.getHits()) {
             BytesReference source = hit.getSource();
             if (source != null) {
-                sourceBytes += source.length();
+                bytes += source.length();
                 unchargedBytes += BytesReferences.unchargedBytes(source);
             }
         }
-        if (sourceBytes == 0 || sourceBytes < thresholdBytes) {
+        if (bytes == 0 || bytes < thresholdBytes) {
             return;
         }
         Releasable reservation = coordinatorCharge.get();

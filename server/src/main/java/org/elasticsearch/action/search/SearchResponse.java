@@ -605,12 +605,12 @@ public class SearchResponse extends ActionResponse implements ChunkedToXContentO
     public void chargeReadResponse(CircuitBreaker circuitBreaker, long serializedBytes, String label) {
         assert serializedBytes >= 0 : "bytes must be non-negative";
         long hitsBytes = 0;
-        long bufferChargedSourceBytes = 0;
+        long alreadyChargedSourceBytes = 0;
         for (SearchHit hit : hits.getHits()) {
             hitsBytes += SearchHitRamUsageEstimator.estimateWithoutSources(hit);
-            bufferChargedSourceBytes += SearchHitRamUsageEstimator.bufferChargedSourceBytes(hit);
+            alreadyChargedSourceBytes += SearchHitRamUsageEstimator.alreadyChargedSourceBytes(hit);
         }
-        long bytes = Math.max(0, serializedBytes - bufferChargedSourceBytes) + hitsBytes;
+        long bytes = Math.max(0, serializedBytes - alreadyChargedSourceBytes) + hitsBytes;
         circuitBreaker.addEstimateBytesAndMaybeBreak(bytes, label);
         adoptCoordinatorFetchCharge(Releasables.assertOnce(() -> circuitBreaker.addWithoutBreaking(-bytes, label)));
     }

@@ -580,8 +580,8 @@ public class SearchResponseTests extends ESTestCase {
      * Reads the response from a buffer that is charged or not, as the transport does, and returns what the breaker holds after
      * {@link SearchResponse#chargeReadResponse} is given {@code serializedBytes}.
      */
-    private long chargeOfReadResponse(BytesReference serialized, boolean bufferCharged, long serializedBytes) throws IOException {
-        SearchResponse read = readFromReleasableBuffer(serialized, bufferCharged);
+    private long chargeOfReadResponse(BytesReference serialized, boolean bufferAlreadyCharged, long serializedBytes) throws IOException {
+        SearchResponse read = readFromReleasableBuffer(serialized, bufferAlreadyCharged);
         try {
             CircuitBreaker breaker = FetchSearchPhaseTests.requestBreaker("1gb");
             read.chargeReadResponse(breaker, serializedBytes, "<read_response>");
@@ -609,9 +609,9 @@ public class SearchResponseTests extends ESTestCase {
     }
 
     /** Like {@link #readFromReleasableBuffer(BytesReference)}, with the buffer marked as charged until it is released if asked. */
-    private SearchResponse readFromReleasableBuffer(BytesReference serialized, boolean bufferCharged) throws IOException {
+    private SearchResponse readFromReleasableBuffer(BytesReference serialized, boolean bufferAlreadyCharged) throws IOException {
         return readFromBuffer(
-            bufferCharged
+            bufferAlreadyCharged
                 ? new ReleasableBytesReference(serialized, AbstractRefCounted.of(() -> {}), true)
                 : ReleasableBytesReference.wrap(serialized)
         );

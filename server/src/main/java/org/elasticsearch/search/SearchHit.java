@@ -450,8 +450,8 @@ public final class SearchHit implements Writeable, ToXContentObject, RefCounted 
     }
 
     /**
-     * Returns the stored byte length of the document source that no network buffer charge covers, without decompressing the source
-     * or mutating the hit. It is {@link #rawSourceLength()} less the bytes that lie in network buffers charged until
+     * Returns the stored byte length of the document source that no existing charge covers, without decompressing the source
+     * or mutating the hit. It is {@link #rawSourceLength()} less the bytes that lie in buffers charged until
      * they are released.
      */
     public long unchargedSourceLength() {

@@ -26,7 +26,7 @@ public final class BytesReferences {
     public static long unchargedBytes(BytesReference reference) {
         if (reference instanceof ReleasableBytesReference releasable) {
             assert releasable.hasReferences();
-            return releasable.bufferCharged() ? 0 : unchargedBytes(releasable.delegate());
+            return releasable.bufferAlreadyCharged() ? 0 : unchargedBytes(releasable.delegate());
         }
         if (reference instanceof CompositeBytesReference composite) {
             long bytes = 0;
