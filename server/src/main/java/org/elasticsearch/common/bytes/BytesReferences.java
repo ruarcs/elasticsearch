@@ -20,9 +20,8 @@ public final class BytesReferences {
     /**
      * The number of bytes of {@code reference} that no one else has accounted for. It is {@link BytesReference#length()} unless the bytes
      * lie in memory whose owner already charged it for as long as it is held, in which case a holder that keeps the reference alive
-     * must not charge them again. Unlike {@link BytesReference#ramBytesUsed()}, it counts the bytes the reference covers rather than the
-     * memory behind them. Using a released reference is a bug, so this asserts the reference is still live even when it is charged and
-     * the delegate isn't read.
+     * must not charge them again. Unlike {@link BytesReference#ramBytesUsed()}, it counts the bytes the reference covers rather than
+     * the memory behind them. The reference must not have been released.
      */
     public static long unchargedBytes(BytesReference reference) {
         if (reference instanceof ReleasableBytesReference releasable) {
