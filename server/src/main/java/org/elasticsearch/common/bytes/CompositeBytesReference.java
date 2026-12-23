@@ -109,13 +109,9 @@ public final class CompositeBytesReference extends AbstractBytesReference {
         this.ramBytesUsed = ramBytesUsed;
     }
 
-    @Override
-    public long unchargedBytes() {
-        long bytes = 0;
-        for (BytesReference reference : references) {
-            bytes += reference.unchargedBytes();
-        }
-        return bytes;
+    /** The references this one joins, which callers must not modify. */
+    BytesReference[] parts() {
+        return references;
     }
 
     @Override
