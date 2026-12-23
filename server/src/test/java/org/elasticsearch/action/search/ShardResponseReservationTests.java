@@ -89,40 +89,6 @@ public class ShardResponseReservationTests extends ESTestCase {
         assertThat(trips, contains(sameInstance(trip)));
     }
 
-    /**
-     * Assert a piece reserved with its uncharged part adds only that part to the breaker, gives back exactly that part, and counts the
-     * whole piece in the total that arrived.
-     */
-    public void testReservingUnchargedPartAddsAndReleasesOnlyThatPart() {
-        CircuitBreaker breaker = newLimitedBreaker(TRIPPING_LIMIT);
-        ShardResponseReservation reservation = new ShardResponseReservation(breaker, ShardResponseReservation.BREAKER_LABEL, e -> {});
-        int arrived = between(1, 1000);
-        int uncharged = between(0, Math.min(arrived, (int) TRIPPING_LIMIT.getBytes()));
-
-        Releasable piece = reservation.reserve(arrived, uncharged);
-        assertThat(breaker.getUsed(), equalTo((long) uncharged));
-        assertThat(reservation.reservedTotal(), equalTo((long) arrived));
-        piece.close();
-        assertThat(breaker.getUsed(), equalTo(0L));
-        assertThat(reservation.reservedTotal(), equalTo((long) arrived));
-    }
-
-    /**
-     * Assert a piece with nothing uncharged still trips when the breaker is already at its limit, so a response arriving over a full
-     * breaker is rejected even though the piece adds nothing.
-     */
-    public void testPieceWithNothingUnchargedStillTripsWhenBreakerIsAtItsLimit() {
-        CircuitBreaker breaker = newLimitedBreaker(TRIPPING_LIMIT);
-        ShardResponseReservation reservation = new ShardResponseReservation(breaker, ShardResponseReservation.BREAKER_LABEL, e -> {});
-        long overLimit = TRIPPING_LIMIT.getBytes() + between(1, 100);
-        breaker.addWithoutBreaking(overLimit);
-
-        expectThrows(CircuitBreakingException.class, () -> reservation.reserve(between(1, 1000), 0));
-        assertThat(reservation.reservedTotal(), equalTo(0L));
-        assertTrue(reservation.reportTrip());
-        breaker.addWithoutBreaking(-overLimit);
-    }
-
     public void testReservedTotalCountsOnlyWhatWasReserved() {
         CircuitBreaker breaker = newLimitedBreaker(TRIPPING_LIMIT);
         ShardResponseReservation reservation = new ShardResponseReservation(breaker, ShardResponseReservation.BREAKER_LABEL, e -> {});
@@ -133,23 +99,5 @@ public class ShardResponseReservationTests extends ESTestCase {
         // Released pieces still count, since the total is the size the response arrived with
         first.close();
         assertThat(reservation.reservedTotal(), equalTo(60L));
-    }
-
-    /**
-     * Asserts that {@code handler} adds nothing to {@code breaker} for a piece that arrived fully charged elsewhere, and only the
-     * uncharged part of any other piece, which it gives back when the piece is released. The uncharged part stays under
-     * {@link #TRIPPING_LIMIT} so that the piece fits the breakers of these tests.
-     */
-    public static void assertChargesOnlyTheUnchargedPart(TransportResponseHandler<?> handler, CircuitBreaker breaker) {
-        long before = breaker.getUsed();
-        int arrived = between(1, 1000);
-        try (Releasable fullyCharged = handler.reserveResponseBytes(arrived, 0)) {
-            assertThat(breaker.getUsed(), equalTo(before));
-        }
-        int uncharged = between(0, Math.min(arrived, (int) TRIPPING_LIMIT.getBytes() / 2));
-        try (Releasable partlyCharged = handler.reserveResponseBytes(arrived, uncharged)) {
-            assertThat(breaker.getUsed(), equalTo(before + uncharged));
-        }
-        assertThat(breaker.getUsed(), equalTo(before));
     }
 }

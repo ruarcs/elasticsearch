@@ -1747,11 +1747,10 @@ public class TransportTasksActionTests extends TaskManagerTestCase {
     }
 
     /**
-     * Assert the handler of a node's reply charges the in-flight requests breaker for all of a piece, whatever part of it the
-     * transport says is charged to the request breaker, because network buffers are not charged to the in-flight breaker.
-     * Also assert it rejects a piece arriving for a cancelled task.
+     * Assert the handler of a node's reply charges the in-flight requests breaker for a piece until it is released, and rejects a
+     * piece arriving for a cancelled task.
      */
-    public void testNodeReplyPieceIsChargedInFullWhateverIsChargedToTheRequestBreaker() throws Exception {
+    public void testNodeReplyPieceIsChargedUntilReleasedAndRejectedOnceTheTaskIsCancelled() throws Exception {
         final HierarchyCircuitBreakerService[] breakerServices = setupNodesWithInFlightLimit();
         final CountDownLatch blockedActionLatch = new CountDownLatch(1);
         final ActionFuture<NodesResponse> future = startBlockingTestNodesAction(blockedActionLatch);
@@ -1783,16 +1782,13 @@ public class TransportTasksActionTests extends TaskManagerTestCase {
 
         final long before = breaker.getUsed();
         final int arrived = between(1, Math.toIntExact(IN_FLIGHT_LIMIT.getBytes()) / 8);
-        try (Releasable ignored = handler.reserveResponseBytes(arrived, 0)) {
-            assertThat(breaker.getUsed(), equalTo(before + arrived));
-        }
-        try (Releasable ignored = handler.reserveResponseBytes(arrived, between(0, arrived))) {
+        try (Releasable ignored = handler.reserveResponseBytes(arrived)) {
             assertThat(breaker.getUsed(), equalTo(before + arrived));
         }
         assertThat(breaker.getUsed(), equalTo(before));
 
         testNodes[0].transportService.getTaskManager().cancel(task, "test", () -> {});
-        expectThrows(TaskCancelledException.class, () -> handler.reserveResponseBytes(arrived, between(0, arrived)));
+        expectThrows(TaskCancelledException.class, () -> handler.reserveResponseBytes(arrived));
 
         blocked.onResponse(new TestTaskResponse("x"));
         expectThrows(TaskCancelledException.class, taskFuture);

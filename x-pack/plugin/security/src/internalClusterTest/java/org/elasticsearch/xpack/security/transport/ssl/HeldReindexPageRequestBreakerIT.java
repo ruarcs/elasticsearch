@@ -30,8 +30,8 @@ import static org.elasticsearch.test.hamcrest.ElasticsearchAssertions.assertAcke
 import static org.hamcrest.Matchers.empty;
 
 /**
- * Runs a reindex over a TLS transport between two real nodes, from a node with a limit on its REQUEST breaker, and checks that a
- * response read into charged buffers is counted once against that limit.
+ * Runs a reindex over a TLS transport between two real nodes, from a node with a limit on its REQUEST breaker, and checks that the
+ * charge for the read buffers counts against that limit.
  */
 @ClusterScope(scope = Scope.TEST, numDataNodes = 2, numClientNodes = 0, supportsDedicatedMasters = false)
 public class HeldReindexPageRequestBreakerIT extends SecurityIntegTestCase {
@@ -40,23 +40,24 @@ public class HeldReindexPageRequestBreakerIT extends SecurityIntegTestCase {
     private long sourceBytes;
 
     /**
-     * Assert a reindex whose response is read over TLS finishes with the setting on and off for a limit of 1.25 times the source bytes,
-     * and is rejected by the request breaker with the setting on for a limit of half the source bytes. The response, with the setting
-     * on, is held at about the size it arrives with, so a limit just above that is enough: counting the bytes that arrive in the charged
-     * buffers as well would need about twice that. The rejection shows the limit is enforced on that node. The pass at 1.25 times needs
-     * assertions on, which wrap the allocator, and without them the test trips by design.
+     * Assert a reindex whose response is read over TLS is rejected by the request breaker when the setting is on and is not when it is
+     * off, for a limit of 1.5 times the source bytes, and that it is not rejected when the setting is on and the limit is 3 times the
+     * source bytes. With the setting on the response is counted when it arrives and again when it is read into charged buffers, which
+     * is about 2 to 2.25 times its size, so the roomy limit is above that and the tight one below it. This shows the read charge adds
+     * to what the breaker holds. It does not show the charge is the allocated size, because with assertions on the allocator is wrapped
+     * and the charge is only the payload, nor that held hits are charged once.
      */
-    public void testResponseReadIntoChargedBuffersIsCountedOnceAgainstTheLimit() throws Exception {
+    public void testReadChargeTripsRequestBreakerOnlyWhenSettingIsOn() throws Exception {
         indexLargeDocs();
         updateClusterSettings(Settings.builder().put(ReindexSettings.REINDEX_MEMORY_ACCOUNTING_THRESHOLD_SETTING.getKey(), "1kb"));
 
-        String roomy = startCoordinatorWithLimit(sourceBytes + sourceBytes / 4);
+        String tight = startCoordinatorWithLimit((long) (sourceBytes * 1.5));
         boolean onFirst = randomBoolean();
-        assertFalse(reindexTrips(roomy, onFirst));
-        assertFalse(reindexTrips(roomy, onFirst == false));
+        assertEquals(onFirst, reindexTrips(tight, onFirst));
+        assertEquals(onFirst == false, reindexTrips(tight, onFirst == false));
 
-        String tight = startCoordinatorWithLimit(sourceBytes / 2);
-        assertTrue(reindexTrips(tight, true));
+        String roomy = startCoordinatorWithLimit(sourceBytes * 3);
+        assertFalse(reindexTrips(roomy, true));
     }
 
     @Override

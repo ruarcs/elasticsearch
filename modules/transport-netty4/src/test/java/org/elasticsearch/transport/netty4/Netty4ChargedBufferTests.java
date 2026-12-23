@@ -25,6 +25,7 @@ import org.elasticsearch.TransportVersion;
 import org.elasticsearch.common.breaker.CircuitBreaker;
 import org.elasticsearch.common.bytes.BytesArray;
 import org.elasticsearch.common.bytes.BytesReference;
+import org.elasticsearch.common.bytes.BytesReferences;
 import org.elasticsearch.common.bytes.ReleasableBytesReference;
 import org.elasticsearch.common.io.stream.NamedWriteableRegistry;
 import org.elasticsearch.common.io.stream.RecyclerBytesStreamOutput;
@@ -71,7 +72,6 @@ import java.util.function.IntPredicate;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.hasItem;
-import static org.hamcrest.Matchers.lessThanOrEqualTo;
 
 /**
  * Checks how a read buffer is charged to the request breaker when the transport charges allocated buffer bytes, using the real handler,
@@ -127,7 +127,7 @@ public class Netty4ChargedBufferTests extends ESTestCase {
             ReleasableBytesReference holder = randomBoolean()
                 ? parent.retain()
                 : parent.retainedSlice(between(0, parent.length() / 2), between(0, parent.length() / 2));
-            assertThat(holder.unchargedBytes(), equalTo(0L));
+            assertThat(BytesReferences.unchargedBytes(holder), equalTo(0L));
             holders.add(holder);
         }
         assertThat("retaining and slicing charges nothing more", breaker.getUsed(), equalTo(charge));
@@ -153,7 +153,7 @@ public class Netty4ChargedBufferTests extends ESTestCase {
      */
     public void testClientChannelReadIsChargedAtItsAllocatedSizeWhenSettingIsOn() throws Exception {
         OneRead read = readOneBuffer(false, true);
-        assertThat(read.reference.unchargedBytes(), equalTo(0L));
+        assertThat(BytesReferences.unchargedBytes(read.reference), equalTo(0L));
         assertThat(read.allocatedSize, greaterThan((long) read.reference.length()));
         assertThat(breaker.getUsed(), equalTo(read.allocatedSize));
         read.reference.decRef();
@@ -165,7 +165,7 @@ public class Netty4ChargedBufferTests extends ESTestCase {
      */
     public void testServerChannelReadIsNotCharged() throws Exception {
         OneRead read = readOneBuffer(true, true);
-        assertThat(read.reference.unchargedBytes(), equalTo((long) read.reference.length()));
+        assertThat(BytesReferences.unchargedBytes(read.reference), equalTo((long) read.reference.length()));
         assertThat(breaker.getUsed(), equalTo(0L));
         read.reference.decRef();
         assertThat(breaker.getUsed(), equalTo(0L));
@@ -176,7 +176,7 @@ public class Netty4ChargedBufferTests extends ESTestCase {
      */
     public void testClientChannelReadIsNotChargedWhenSettingIsOff() throws Exception {
         OneRead read = readOneBuffer(false, false);
-        assertThat(read.reference.unchargedBytes(), equalTo((long) read.reference.length()));
+        assertThat(BytesReferences.unchargedBytes(read.reference), equalTo((long) read.reference.length()));
         assertThat(breaker.getUsed(), equalTo(0L));
         read.reference.decRef();
         assertThat(breaker.getUsed(), equalTo(0L));
@@ -184,8 +184,7 @@ public class Netty4ChargedBufferTests extends ESTestCase {
 
     /**
      * Assert the breaker returns to zero once a response aggregated from several network reads is closed, with and without TLS, and that,
-     * while the response is held, the breaker has the allocated size of every read buffer and nothing more, so the response is not
-     * counted again for arriving in them. With the setting off it has what arrived.
+     * while the response is held, the breaker also has the allocated size of every read buffer.
      */
     public void testChargeBalancesAfterResponseAggregatedFromSeveralReadsIsClosed() throws Exception {
         boolean tls = randomBoolean();
@@ -195,9 +194,7 @@ public class Netty4ChargedBufferTests extends ESTestCase {
         Held on = tls ? readTlsAndRelease(message, true) : readPlainAndRelease(message, chunks, true);
         assertThat(on.samples.size(), greaterThan(1));
         assertThat(off.chargedBytes, equalTo(0L));
-        assertThat(off.heldUsed, greaterThan(0L));
-        assertThat(on.heldUsed, equalTo(on.chargedBytes));
-        assertThat(Collections.max(on.samples), lessThanOrEqualTo(on.chargedBytes));
+        assertThat(on.heldUsed - off.heldUsed, equalTo(on.chargedBytes));
     }
 
     /**
@@ -225,7 +222,7 @@ public class Netty4ChargedBufferTests extends ESTestCase {
         long heldWithMessage = breaker.getUsed();
         client.closeChannelOnly();
         assertThat("channel closed, message not released", breaker.getUsed(), equalTo(heldWithMessage));
-        assertThat(heldWithMessage, equalTo(client.chargedBytes));
+        assertThat(heldWithMessage, greaterThan(client.chargedBytes));
 
         client.messages.forEach(InboundMessage::close);
         assertThat(breaker.getUsed(), equalTo(0L));
@@ -244,6 +241,7 @@ public class Netty4ChargedBufferTests extends ESTestCase {
         // The first two reads take opposite values so the response is always mixed, the rest are random.
         IntPredicate chargeRead = read -> read == 0 ? firstCharged : read == 1 ? firstCharged == false : randomBoolean();
 
+        long offHeld = (tls ? readTlsAndRelease(message, false) : readPlainAndRelease(message, chunks, false)).heldUsed;
         Client client = newClient(tls, firstCharged);
         if (tls) {
             client.feedTls(message, chargeRead);
@@ -255,10 +253,7 @@ public class Netty4ChargedBufferTests extends ESTestCase {
             () -> client.messages.get(0).openOrGetStreamInput().readReleasableBytesReference()
         );
         int sourceStart = message.length - source.length();
-        // The headers are read before the handler is asked to reserve anything, so only what follows them is reserved
-        int contentStart = message.length - client.messages.get(0).getContentLength();
         long expectedChargedReads = 0;
-        long unchargedReadBytes = 0;
         long expectedUnchargedSource = 0;
         int fragmentStart = 0;
         for (int i = 0; i < client.fragmentLengths.size(); i++) {
@@ -266,7 +261,6 @@ public class Netty4ChargedBufferTests extends ESTestCase {
             if (client.fragmentCharged.get(i)) {
                 expectedChargedReads += client.allocatedPerRead.get(i);
             } else {
-                unchargedReadBytes += Math.max(0, fragmentEnd - Math.max(fragmentStart, contentStart));
                 expectedUnchargedSource += Math.max(0, fragmentEnd - Math.max(fragmentStart, sourceStart));
             }
             fragmentStart = fragmentEnd;
@@ -275,14 +269,13 @@ public class Netty4ChargedBufferTests extends ESTestCase {
         assertThat(client.fragmentCharged, hasItem(true));
         assertThat(client.fragmentCharged, hasItem(false));
 
-        // The response handler reserved only the fragments that were not read into charged buffers
-        long readCharges = expectedChargedReads;
-        assertThat(breaker.getUsed(), equalTo(expectedChargedReads + unchargedReadBytes));
-        assertThat(source.unchargedBytes(), equalTo(expectedUnchargedSource));
-        breaker.addEstimateBytesAndMaybeBreak(source.unchargedBytes(), "test holder");
-        assertThat(breaker.getUsed(), equalTo(expectedChargedReads + unchargedReadBytes + expectedUnchargedSource));
+        long readCharges = breaker.getUsed() - offHeld;
+        assertThat(readCharges, equalTo(expectedChargedReads));
+        assertThat(BytesReferences.unchargedBytes(source), equalTo(expectedUnchargedSource));
+        breaker.addEstimateBytesAndMaybeBreak(BytesReferences.unchargedBytes(source), "test holder");
+        assertThat(breaker.getUsed() - offHeld, equalTo(expectedChargedReads + expectedUnchargedSource));
 
-        breaker.addWithoutBreaking(-source.unchargedBytes());
+        breaker.addWithoutBreaking(-BytesReferences.unchargedBytes(source));
         client.close();
         assertThat("the held source keeps the reads charged", breaker.getUsed(), equalTo(readCharges));
         source.decRef();
@@ -306,7 +299,7 @@ public class Netty4ChargedBufferTests extends ESTestCase {
             () -> client.messages.get(0).openOrGetStreamInput().readReleasableBytesReference()
         );
         try {
-            assertThat(source.unchargedBytes(), equalTo(0L));
+            assertThat(BytesReferences.unchargedBytes(source), equalTo(0L));
         } finally {
             source.decRef();
             client.close();
@@ -580,19 +573,13 @@ public class Netty4ChargedBufferTests extends ESTestCase {
     }
 
     /**
-     * Reserves the part of every arriving fragment that is not in a charged buffer on the request breaker, as the handlers of search
-     * responses do.
+     * Reserves every arriving fragment on the request breaker, as the handlers of search responses do.
      */
     private final class ReservingResponseHandler extends TransportResponseHandler.Empty {
         @Override
         public Releasable reserveResponseBytes(int bytes) {
-            return reserveResponseBytes(bytes, bytes);
-        }
-
-        @Override
-        public Releasable reserveResponseBytes(int arrivedBytes, int unchargedBytes) {
-            breaker.addEstimateBytesAndMaybeBreak(unchargedBytes, "test");
-            return () -> breaker.addWithoutBreaking(-unchargedBytes);
+            breaker.addEstimateBytesAndMaybeBreak(bytes, "test");
+            return () -> breaker.addWithoutBreaking(-bytes);
         }
 
         @Override

@@ -15,12 +15,10 @@ import org.elasticsearch.common.Randomness;
 import org.elasticsearch.common.io.stream.BytesStreamOutput;
 import org.elasticsearch.common.io.stream.ReleasableBytesStreamOutput;
 import org.elasticsearch.common.util.ByteUtils;
-import org.elasticsearch.core.AbstractRefCounted;
 import org.hamcrest.Matchers;
 
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 
 import static org.elasticsearch.common.bytes.BytesReferenceTestUtils.equalBytes;
@@ -231,24 +229,5 @@ public class CompositeBytesReferenceTests extends AbstractBytesReferenceTestCase
         assertThat(comp.getLongLE(8), equalTo(44L));
         assertThat(comp.getLongLE(16), equalTo(512L));
         expectThrows(IndexOutOfBoundsException.class, () -> comp.getLongLE(17));
-    }
-
-    /**
-     * Assert the uncharged bytes of a composite are the sum of its components', leaving out a component in a charged buffer.
-     */
-    public void testUnchargedBytesSumsComponentsLeavingOutChargedBuffer() {
-        int plainLength = between(1, 200);
-        int wrappedLength = between(1, 200);
-        List<BytesReference> components = new ArrayList<>();
-        components.add(new BytesArray(randomByteArrayOfLength(plainLength)));
-        components.add(ReleasableBytesReference.wrap(new BytesArray(randomByteArrayOfLength(wrappedLength))));
-        components.add(
-            new ReleasableBytesReference(new BytesArray(randomByteArrayOfLength(between(1, 200))), AbstractRefCounted.of(() -> {}), true)
-        );
-        Collections.shuffle(components, random());
-        assertThat(
-            CompositeBytesReference.of(components.toArray(BytesReference[]::new)).unchargedBytes(),
-            equalTo((long) plainLength + wrappedLength)
-        );
     }
 }
