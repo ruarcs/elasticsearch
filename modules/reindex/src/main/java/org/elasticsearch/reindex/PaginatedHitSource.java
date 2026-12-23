@@ -150,7 +150,8 @@ public abstract class PaginatedHitSource {
      * charged, so a very high {@code cluster.reindex.memory_accounting_threshold} turns this off. If the coordinator already charged
      * the hits ({@code fetch[coordinator]}), that charge is taken over instead of charging them again. Whether a page is charged
      * depends on the full length of its sources, but only the bytes that lie outside network buffers already charged are added to
-     * the breaker, so a page read entirely into charged buffers adds nothing and only takes over the coordinator's charge.
+     * the breaker, so a page read entirely into charged buffers adds nothing. Such a page still counts as reserved, so the bulk
+     * doesn't charge the source bytes it shares with the page a second time, whether or not there was a coordinator charge to take over.
      *
      * @throws CircuitBreakingException if the page does not fit, after releasing the hits
      */
@@ -175,10 +176,7 @@ public abstract class PaginatedHitSource {
         }
         Releasable reservation = coordinatorCharge.get();
         if (reservation == null) {
-            if (unchargedBytes == 0) {
-                return;
-            }
-            reservation = reserveOnBreaker(breaker, label, unchargedBytes, response);
+            reservation = unchargedBytes == 0 ? () -> {} : reserveOnBreaker(breaker, label, unchargedBytes, response);
         }
         response.setBodyReleasable(reservation);
     }
