@@ -1720,6 +1720,11 @@ public class TransportService extends AbstractLifecycleComponent
         }
 
         @Override
+        public Releasable reserveResponseBytes(int arrivedBytes, int unchargedBytes) {
+            return delegate.reserveResponseBytes(arrivedBytes, unchargedBytes);
+        }
+
+        @Override
         public String toString() {
             return getClass().getSimpleName() + "[" + delegate.toString() + "]";
         }
@@ -1941,6 +1946,11 @@ public class TransportService extends AbstractLifecycleComponent
         @Override
         public Releasable reserveResponseBytes(int bytes) {
             return handler.reserveResponseBytes(bytes);
+        }
+
+        @Override
+        public Releasable reserveResponseBytes(int arrivedBytes, int unchargedBytes) {
+            return handler.reserveResponseBytes(arrivedBytes, unchargedBytes);
         }
 
         @Override

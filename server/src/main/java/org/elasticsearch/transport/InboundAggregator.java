@@ -100,7 +100,7 @@ public class InboundAggregator implements Releasable {
         ensureOpen();
         assert isAggregating();
         if (isShortCircuited() == false) {
-            if (content.length() > 0 && reserveArrivingBytes(content.length()) == false) {
+            if (content.length() > 0 && reserveArrivingBytes(content) == false) {
                 releaseContent();
                 firstContent = null;
                 contentAggregation = null;
@@ -252,11 +252,11 @@ public class InboundAggregator implements Releasable {
 
     // Reserves each piece as it arrives so it is checked against the memory in use at that moment. Requests whose action name isn't known
     // yet are reserved in reserveContentBytes.
-    private boolean reserveArrivingBytes(int bytes) {
+    private boolean reserveArrivingBytes(ReleasableBytesReference content) {
         if (currentHeader.isRequest()) {
-            return currentHeader.needsToReadVariableHeader() || reserveBreakerBytes(bytes, currentHeader.getActionName());
+            return currentHeader.needsToReadVariableHeader() || reserveBreakerBytes(content.length(), currentHeader.getActionName());
         } else {
-            return reserveResponseBytes(bytes);
+            return reserveResponseBytes(content);
         }
     }
 
@@ -279,8 +279,9 @@ public class InboundAggregator implements Releasable {
 
     // Asks the handler of the response to reserve the bytes and records its reservation in the breaker control, so it is released with it.
     // A handler that reserves nothing isn't asked again for the rest of the response. Returns false if the handler rejected the bytes,
-    // which short-circuits the aggregation.
-    private boolean reserveResponseBytes(int bytes) {
+    // and the aggregation is then short-circuited. The handler is told how many bytes arrived and how many of them no charged network
+    // buffer covers. It adds only the second number to the breaker, so a buffer isn't counted twice, and checks the limit for every piece.
+    private boolean reserveResponseBytes(ReleasableBytesReference content) {
         if (reservingResponseHandler == null) {
             return true;
         }
@@ -290,7 +291,7 @@ public class InboundAggregator implements Releasable {
         }
         final Releasable reservation;
         try {
-            reservation = reservingResponseHandler.reserveResponseBytes(bytes);
+            reservation = reservingResponseHandler.reserveResponseBytes(content.length(), Math.toIntExact(content.unchargedBytes()));
         } catch (CircuitBreakingException | TaskCancelledException e) {
             shortCircuit(e);
             return false;

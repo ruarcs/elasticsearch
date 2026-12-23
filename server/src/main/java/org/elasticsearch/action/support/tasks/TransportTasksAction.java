@@ -229,11 +229,11 @@ public abstract class TransportTasksAction<
             NODE_RESPONSE_BREAKER_LABEL
         ) {
             @Override
-            public Releasable reserveResponseBytes(int bytes) {
+            public Releasable reserveResponseBytes(int arrivedBytes, int unchargedBytes) {
                 if (cancellableTask != null) {
                     cancellableTask.ensureNotCancelled();
                 }
-                return super.reserveResponseBytes(bytes);
+                return super.reserveResponseBytes(arrivedBytes, unchargedBytes);
             }
 
             @Override

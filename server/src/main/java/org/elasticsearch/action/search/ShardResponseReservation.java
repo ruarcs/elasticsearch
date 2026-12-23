@@ -54,18 +54,29 @@ public final class ShardResponseReservation {
      * Implements {@link TransportResponseHandler#reserveResponseBytes}.
      */
     public Releasable reserve(int bytes) {
+        return reserve(bytes, bytes);
+    }
+
+    /**
+     * Implements {@link TransportResponseHandler#reserveResponseBytes(int, int)}. Adds only {@code unchargedBytes} to the breaker, which
+     * still checks its limit when that is zero, but records all {@code arrivedBytes} in {@link #reservedTotal()}. The reservation gives
+     * back exactly what was added.
+     */
+    public Releasable reserve(int arrivedBytes, int unchargedBytes) {
+        assert 0 <= unchargedBytes && unchargedBytes <= arrivedBytes : unchargedBytes + " uncharged of " + arrivedBytes;
         try {
-            circuitBreaker.addEstimateBytesAndMaybeBreak(bytes, label);
+            circuitBreaker.addEstimateBytesAndMaybeBreak(unchargedBytes, label);
         } catch (CircuitBreakingException e) {
             trip = e;
             throw e;
         }
-        reservedTotal.addAndGet(bytes);
-        return Releasables.assertOnce(() -> circuitBreaker.addWithoutBreaking(-bytes, label));
+        reservedTotal.addAndGet(arrivedBytes);
+        return Releasables.assertOnce(() -> circuitBreaker.addWithoutBreaking(-unchargedBytes, label));
     }
 
     /**
-     * The bytes reserved so far, released or not. Once the response is read, this is the size it arrived with.
+     * The bytes that have arrived so far, released or not, whether or not they were added to the breaker. Once the response is read, this
+     * is the size it arrived with.
      */
     public long reservedTotal() {
         return reservedTotal.get();

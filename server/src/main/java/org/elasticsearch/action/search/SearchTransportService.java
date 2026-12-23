@@ -1250,6 +1250,11 @@ public class SearchTransportService {
         }
 
         @Override
+        public Releasable reserveResponseBytes(int arrivedBytes, int unchargedBytes) {
+            return reservation == null ? NO_RESERVATION : reservation.reserve(arrivedBytes, unchargedBytes);
+        }
+
+        @Override
         public void handleResponse(Response response) {
             super.handleResponse(response);
             decConnectionCount();
