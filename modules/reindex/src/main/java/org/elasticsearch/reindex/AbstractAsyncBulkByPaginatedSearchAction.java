@@ -443,8 +443,7 @@ public abstract class AbstractAsyncBulkByPaginatedSearchAction<
      * @param bulkReservedBytes bytes reserved on the breaker for the bulk being built, added to as the bulk grows. The caller
      *                          releases them once the bulk completes or is abandoned.
      * @param pageReserved whether the page the docs come from is reserved. If so, source bytes that a request shares with its doc
-     *                    (no script or conversion copied them) are already charged, either by the page's reservation or because they lie
-     *                    in network buffers charged until released, and are left out here.
+     *                    (no script or conversion copied them) are already reserved, and are left out here.
      */
     private BulkChunk buildBulk(
         List<? extends PaginatedHitSource.Hit> docs,
@@ -453,7 +452,7 @@ public abstract class AbstractAsyncBulkByPaginatedSearchAction<
         long bulkMaxSizeInBytes
     ) {
         BulkRequest bulkRequest = new BulkRequest();
-        // Source bytes the requests reuse from a reserved page, which the page's reservation or the network buffers' charge cover
+        // Source bytes the requests reuse from a reserved page, which the page's reservation already covers
         long sharedBytes = 0;
         int hitsTaken = 0;
         for (PaginatedHitSource.Hit doc : docs) {
