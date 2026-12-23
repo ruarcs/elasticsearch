@@ -37,6 +37,27 @@ public class ReservingResponseHandlerTests extends ESTestCase {
     }
 
     /**
+     * Assert the handler adds only the uncharged part of a piece to the breaker, and counts the whole piece in what arrived, when
+     * the transport says the rest is charged elsewhere.
+     */
+    public void testReservesOnlyTheUnchargedPartOfAPiece() {
+        CircuitBreaker breaker = newLimitedBreaker(ByteSizeValue.ofKb(1));
+        var handler = handler(ActionListener.noop(), breaker);
+        int arrived = between(1, 500);
+        int uncharged = between(0, arrived);
+
+        try (Releasable fullyCharged = handler.reserveResponseBytes(arrived, 0)) {
+            assertThat(breaker.getUsed(), equalTo(0L));
+            assertThat(handler.reservation.reservedTotal(), equalTo((long) arrived));
+        }
+        try (Releasable partlyCharged = handler.reserveResponseBytes(arrived, uncharged)) {
+            assertThat(breaker.getUsed(), equalTo((long) uncharged));
+            assertThat(handler.reservation.reservedTotal(), equalTo(2L * arrived));
+        }
+        assertThat(breaker.getUsed(), equalTo(0L));
+    }
+
+    /**
      * A trip reserving a response reaches the listener as the trip itself, which marks it as this node's failure rather than the other
      * node's. Other transport failures pass through unchanged.
      */

@@ -134,4 +134,22 @@ public class ShardResponseReservationTests extends ESTestCase {
         first.close();
         assertThat(reservation.reservedTotal(), equalTo(60L));
     }
+
+    /**
+     * Asserts that {@code handler} adds nothing to {@code breaker} for a piece that arrived fully charged elsewhere, and only the
+     * uncharged part of any other piece, which it gives back when the piece is released. The uncharged part stays under
+     * {@link #TRIPPING_LIMIT} so that the piece fits the breakers of these tests.
+     */
+    public static void assertChargesOnlyTheUnchargedPart(TransportResponseHandler<?> handler, CircuitBreaker breaker) {
+        long before = breaker.getUsed();
+        int arrived = between(1, 1000);
+        try (Releasable fullyCharged = handler.reserveResponseBytes(arrived, 0)) {
+            assertThat(breaker.getUsed(), equalTo(before));
+        }
+        int uncharged = between(0, Math.min(arrived, (int) TRIPPING_LIMIT.getBytes() / 2));
+        try (Releasable partlyCharged = handler.reserveResponseBytes(arrived, uncharged)) {
+            assertThat(breaker.getUsed(), equalTo(before + uncharged));
+        }
+        assertThat(breaker.getUsed(), equalTo(before));
+    }
 }

@@ -1352,6 +1352,70 @@ public class SearchQueryThenFetchAsyncActionTests extends ESTestCase {
         }
     }
 
+    /**
+     * Assert the handler of a node batch adds only the uncharged part of a response piece to the search's breaker, since the rest is
+     * already charged to the request breaker as a network buffer.
+     */
+    public void testBatchedResponseChargesOnlyTheUnchargedPart() throws Exception {
+        Map<String, Transport.Connection> lookup = Map.of(
+            "node1",
+            new SearchAsyncActionTests.MockConnection(DiscoveryNodeUtils.create("node1"))
+        );
+        // Two shards, so that the node gets a batch
+        OriginalIndices originalIndices = new OriginalIndices(new String[] { "idx" }, SearchRequest.DEFAULT_INDICES_OPTIONS);
+        List<SearchShardIterator> shardsIter = new ArrayList<>();
+        for (int i = 0; i < 2; i++) {
+            shardsIter.add(
+                new SearchShardIterator(
+                    null,
+                    new ShardId("idx", "_na_", i),
+                    List.of("node1"),
+                    originalIndices,
+                    null,
+                    null,
+                    false,
+                    false,
+                    SplitShardCountSummary.UNSET
+                )
+            );
+        }
+
+        AtomicReference<TransportResponseHandler<?>> batch = new AtomicReference<>();
+        var transportService = mockTransportService();
+        when(transportService.getLocalNode()).thenReturn(DiscoveryNodeUtils.create("coordinator"));
+        doAnswer(invocation -> {
+            batch.set(invocation.getArgument(4));
+            return null;
+        }).when(transportService)
+            .sendChildRequest(
+                any(Transport.Connection.class),
+                eq(SearchQueryThenFetchAsyncAction.NODE_SEARCH_ACTION_NAME),
+                any(),
+                any(),
+                any()
+            );
+        SearchTransportService searchTransportService = new SearchTransportService(transportService, null, null);
+
+        CircuitBreaker breaker = newLimitedBreaker(ShardResponseReservationTests.TRIPPING_LIMIT);
+        List<Exception> failures = Collections.synchronizedList(new ArrayList<>());
+        try (QueryPhaseResultConsumer resultConsumer = newResultConsumer(shardsIter.size())) {
+            newSearchThatMustNotFinish(
+                searchTransportService,
+                lookup,
+                shardsIter,
+                resultConsumer,
+                true,
+                SearchRequest.DEFAULT_MAX_CONCURRENT_SHARD_REQUESTS,
+                failures,
+                breaker
+            ).start();
+            assertNotNull(batch.get());
+
+            ShardResponseReservationTests.assertChargesOnlyTheUnchargedPart(batch.get(), breaker);
+            assertThat(failures, empty());
+        }
+    }
+
     private static QueryPhaseResultConsumer newResultConsumer(int numShards) {
         return new QueryPhaseResultConsumer(
             new SearchRequest(),
@@ -1378,6 +1442,28 @@ public class SearchQueryThenFetchAsyncActionTests extends ESTestCase {
         int maxConcurrentShardRequests,
         List<Exception> failures
     ) {
+        return newSearchThatMustNotFinish(
+            searchTransportService,
+            lookup,
+            shardsIter,
+            resultConsumer,
+            batched,
+            maxConcurrentShardRequests,
+            failures,
+            newLimitedBreaker(ShardResponseReservationTests.TRIPPING_LIMIT)
+        );
+    }
+
+    private SearchQueryThenFetchAsyncAction newSearchThatMustNotFinish(
+        SearchTransportService searchTransportService,
+        Map<String, Transport.Connection> lookup,
+        List<SearchShardIterator> shardsIter,
+        QueryPhaseResultConsumer resultConsumer,
+        boolean batched,
+        int maxConcurrentShardRequests,
+        List<Exception> failures,
+        CircuitBreaker breaker
+    ) {
         SearchRequest request = new SearchRequest().allowPartialSearchResults(true);
         request.setMaxConcurrentShardRequests(maxConcurrentShardRequests);
         return new SearchQueryThenFetchAsyncAction(
@@ -1390,7 +1476,7 @@ public class SearchQueryThenFetchAsyncActionTests extends ESTestCase {
             Collections.emptyMap(),
             EsExecutors.DIRECT_EXECUTOR_SERVICE,
             resultConsumer,
-            newLimitedBreaker(ShardResponseReservationTests.TRIPPING_LIMIT),
+            breaker,
             request,
             ActionListener.wrap(r -> fail("the search must fail"), failures::add),
             shardsIter,

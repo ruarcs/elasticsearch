@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
@@ -40,7 +41,8 @@ public class TransportServiceResponseReservationTests extends ESTestCase {
 
     /**
      * {@link TransportService} wraps every response handler, and a child request's once more. Each wrapper must forward
-     * {@link TransportResponseHandler#reserveResponseBytes}, or a handler that reserves silently stops.
+     * {@link TransportResponseHandler#reserveResponseBytes}, in both its forms and with the bytes unchanged, or a handler that
+     * reserves silently stops or charges a buffer twice.
      */
     public void testWrappedHandlersReserveResponseBytes() {
         final DiscoveryNode localNode = DiscoveryNodeUtils.create("local");
@@ -74,8 +76,15 @@ public class TransportServiceResponseReservationTests extends ESTestCase {
         assertTrue(connectionFuture.isDone());
 
         final AtomicLong reserved = new AtomicLong();
-        transportService.sendRequest(otherNode, testActionName, new EmptyRequest(), TransportRequestOptions.EMPTY, reserving(reserved));
-        assertRegisteredHandlerReserves(transport, reserved);
+        final AtomicReference<int[]> twoArgs = new AtomicReference<>();
+        transportService.sendRequest(
+            otherNode,
+            testActionName,
+            new EmptyRequest(),
+            TransportRequestOptions.EMPTY,
+            reserving(reserved, twoArgs)
+        );
+        assertRegisteredHandlerReserves(transport, reserved, twoArgs);
 
         final Task parentTask = transportService.getTaskManager().register("test", "test-action", new TaskAwareRequest() {
             @Override
@@ -104,12 +113,12 @@ public class TransportServiceResponseReservationTests extends ESTestCase {
             new EmptyRequest(),
             parentTask,
             TransportRequestOptions.EMPTY,
-            reserving(reserved)
+            reserving(reserved, twoArgs)
         );
-        assertRegisteredHandlerReserves(transport, reserved);
+        assertRegisteredHandlerReserves(transport, reserved, twoArgs);
     }
 
-    private static void assertRegisteredHandlerReserves(MockTransport transport, AtomicLong reserved) {
+    private static void assertRegisteredHandlerReserves(MockTransport transport, AtomicLong reserved, AtomicReference<int[]> twoArgs) {
         final List<Transport.ResponseContext<? extends TransportResponse>> responseContexts = transport.getResponseHandlers()
             .prune(ignored -> true);
         assertThat(responseContexts, hasSize(1));
@@ -118,9 +127,21 @@ public class TransportServiceResponseReservationTests extends ESTestCase {
         assertThat(reserved.get(), equalTo((long) bytes));
         reservation.close();
         assertThat(reserved.get(), equalTo(0L));
+
+        final int uncharged = between(0, bytes);
+        twoArgs.set(null);
+        final Releasable partlyCharged = responseContexts.get(0).handler().reserveResponseBytes(bytes, uncharged);
+        assertThat(twoArgs.get(), equalTo(new int[] { bytes, uncharged }));
+        assertThat(reserved.get(), equalTo((long) uncharged));
+        partlyCharged.close();
+        assertThat(reserved.get(), equalTo(0L));
     }
 
-    private static TransportResponseHandler<ActionResponse.Empty> reserving(AtomicLong reserved) {
+    /**
+     * A handler that holds what it is asked to reserve in {@code reserved}, and keeps the arguments of the last two-argument call in
+     * {@code twoArgs}.
+     */
+    private static TransportResponseHandler<ActionResponse.Empty> reserving(AtomicLong reserved, AtomicReference<int[]> twoArgs) {
         return new TransportResponseHandler<>() {
             @Override
             public Executor executor() {
@@ -131,6 +152,13 @@ public class TransportServiceResponseReservationTests extends ESTestCase {
             public Releasable reserveResponseBytes(int bytes) {
                 reserved.addAndGet(bytes);
                 return () -> reserved.addAndGet(-bytes);
+            }
+
+            @Override
+            public Releasable reserveResponseBytes(int arrivedBytes, int unchargedBytes) {
+                twoArgs.set(new int[] { arrivedBytes, unchargedBytes });
+                reserved.addAndGet(unchargedBytes);
+                return () -> reserved.addAndGet(-unchargedBytes);
             }
 
             @Override

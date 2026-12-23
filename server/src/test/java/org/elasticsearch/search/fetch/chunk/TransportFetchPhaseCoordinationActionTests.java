@@ -16,6 +16,7 @@ import org.elasticsearch.action.ActionListener;
 import org.elasticsearch.action.ActionListenerResponseHandler;
 import org.elasticsearch.action.ActionResponse;
 import org.elasticsearch.action.OriginalIndices;
+import org.elasticsearch.action.search.ShardResponseReservationTests;
 import org.elasticsearch.action.support.ActionFilters;
 import org.elasticsearch.action.support.IndicesOptions;
 import org.elasticsearch.action.support.PlainActionFuture;
@@ -352,6 +353,35 @@ public class TransportFetchPhaseCoordinationActionTests extends ESTestCase {
         assertThat(doneWhenTripReported, contains(false));
         Exception e = expectThrows(Exception.class, () -> future.actionGet(10, TimeUnit.SECONDS));
         assertThat(ExceptionsHelper.unwrap(e, CircuitBreakingException.class), sameInstance(trip));
+    }
+
+    /**
+     * Assert the data node's result handler adds only the uncharged part of a response piece to the request breaker, since the rest
+     * is already charged to it as a network buffer.
+     */
+    public void testDoExecuteChargesOnlyTheUnchargedPartOfAResponsePiece() {
+        transportService.registerRequestHandler(
+            FETCH_ID_ACTION_NAME,
+            threadPool.executor(ThreadPool.Names.GENERIC),
+            ShardFetchSearchRequest::new,
+            (req, channel, task) -> {}
+        );
+        TransportFetchPhaseCoordinationAction.Request request = new TransportFetchPhaseCoordinationAction.Request(
+            createShardFetchSearchRequest(),
+            transportService.getLocalNode(),
+            Collections.emptyMap(),
+            l -> {},
+            l -> {},
+            e -> {}
+        );
+        action.doExecute(createTask(123L), request, new PlainActionFuture<>());
+
+        var pending = transportService.getOriginalTransport().getResponseHandlers().prune(c -> c.action().equals(FETCH_ID_ACTION_NAME));
+        assertThat(pending, hasSize(1));
+        ShardResponseReservationTests.assertChargesOnlyTheUnchargedPart(
+            pending.getFirst().handler(),
+            breakerService.getBreaker(CircuitBreaker.REQUEST)
+        );
     }
 
     public void testDoExecuteProcessesLastChunkInResponse() {

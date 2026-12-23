@@ -43,7 +43,8 @@ public class HeldReindexPageRequestBreakerIT extends SecurityIntegTestCase {
      * Assert a reindex whose response is read over TLS finishes with the setting on and off for a limit of 1.25 times the source bytes,
      * and is rejected by the request breaker with the setting on for a limit of half the source bytes. The response, with the setting
      * on, is held at about the size it arrives with, so a limit just above that is enough: counting the bytes that arrive in the charged
-     * buffers as well would need about twice that. The rejection shows the limit is enforced on that node.
+     * buffers as well would need about twice that. The rejection shows the limit is enforced on that node. The pass at 1.25 times needs
+     * assertions on, which wrap the allocator, and without them the test trips by design.
      */
     public void testResponseReadIntoChargedBuffersIsCountedOnceAgainstTheLimit() throws Exception {
         indexLargeDocs();

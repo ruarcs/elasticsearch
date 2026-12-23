@@ -141,6 +141,24 @@ public class SearchTransportServiceTests extends ESTestCase {
         }
     }
 
+    /**
+     * Assert the handler of every shard request route except scroll adds only the uncharged part of a response piece to the
+     * breaker, since the rest is already charged to it as a network buffer.
+     */
+    public void testShardResponseHandlersChargeOnlyTheUnchargedPart() {
+        for (Map.Entry<String, TripRoute> route : shardResponseRoutes().entrySet()) {
+            CircuitBreaker breaker = newLimitedBreaker(ShardResponseReservationTests.TRIPPING_LIMIT);
+            AtomicReference<TransportResponseHandler<?>> handler = new AtomicReference<>();
+            SearchTransportService service = newHandlerCapturingService(handler);
+
+            route.getValue()
+                .send(service, new SearchAsyncActionTests.MockConnection(DiscoveryNodeUtils.create("node")), breaker, e -> fail("no trip"));
+            assertNotNull(route.getKey(), handler.get());
+
+            ShardResponseReservationTests.assertChargesOnlyTheUnchargedPart(handler.get(), breaker);
+        }
+    }
+
     private static Map<String, TripRoute> shardResponseRoutes() {
         // The transport is captured rather than run, so the requests are never serialized and can be mocks
         Map<String, TripRoute> routes = new LinkedHashMap<>();
