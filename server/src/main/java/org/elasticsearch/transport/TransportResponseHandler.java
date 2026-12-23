@@ -61,18 +61,6 @@ public interface TransportResponseHandler<T extends TransportResponse> extends W
     }
 
     /**
-     * Like {@link #reserveResponseBytes(int)}, for a piece of which only {@code unchargedBytes} lie outside a network buffer that is
-     * already charged to the request breaker until it is released. A handler that charges the request breaker adds only
-     * {@code unchargedBytes} to it, so the buffer isn't counted twice, and still treats {@code arrivedBytes} as the size of the piece.
-     * It is {@code arrivedBytes} unless the setting that charges network buffers is on. The default ignores {@code unchargedBytes}, so
-     * a handler that overrides only the one-arg method is charged the full {@code arrivedBytes}, which counts a buffer already charged on
-     * the request breaker twice.
-     */
-    default Releasable reserveResponseBytes(int arrivedBytes, int unchargedBytes) {
-        return reserveResponseBytes(arrivedBytes);
-    }
-
-    /**
      * Returned by {@link #reserveResponseBytes} to reserve nothing.
      */
     Releasable NO_RESERVATION = () -> {};

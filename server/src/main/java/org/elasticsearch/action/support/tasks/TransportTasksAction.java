@@ -229,12 +229,11 @@ public abstract class TransportTasksAction<
             NODE_RESPONSE_BREAKER_LABEL
         ) {
             @Override
-            public Releasable reserveResponseBytes(int arrivedBytes, int unchargedBytes) {
+            public Releasable reserveResponseBytes(int bytes) {
                 if (cancellableTask != null) {
                     cancellableTask.ensureNotCancelled();
                 }
-                // The node reply breaker isn't necessarily the one network buffers are charged to, so the piece is charged in full.
-                return super.reserveResponseBytes(arrivedBytes, arrivedBytes);
+                return super.reserveResponseBytes(bytes);
             }
 
             @Override

@@ -45,12 +45,7 @@ public class ReservingResponseHandler<Response extends TransportResponse> extend
 
     @Override
     public Releasable reserveResponseBytes(int bytes) {
-        return reserveResponseBytes(bytes, bytes);
-    }
-
-    @Override
-    public Releasable reserveResponseBytes(int arrivedBytes, int unchargedBytes) {
-        return reservation.reserve(arrivedBytes, unchargedBytes);
+        return reservation.reserve(bytes);
     }
 
     @Override

@@ -644,11 +644,6 @@ public class SearchQueryThenFetchAsyncAction extends AbstractSearchAsyncAction<S
                     }
 
                     @Override
-                    public Releasable reserveResponseBytes(int arrivedBytes, int unchargedBytes) {
-                        return reservation == null ? NO_RESERVATION : reservation.reserve(arrivedBytes, unchargedBytes);
-                    }
-
-                    @Override
                     public void handleResponse(NodeQueryResponse response) {
                         getSearchTransport().takeFailedLoad(getTask());
                         if (results instanceof QueryPhaseResultConsumer queryPhaseResultConsumer) {

@@ -290,11 +290,6 @@ public class TransportFetchPhaseCoordinationAction extends HandledTransportActio
                     }
 
                     @Override
-                    public Releasable reserveResponseBytes(int arrivedBytes, int unchargedBytes) {
-                        return reservation.reserve(arrivedBytes, unchargedBytes);
-                    }
-
-                    @Override
                     public void handleException(TransportException e) {
                         reservation.reportTrip();
                         super.handleException(e);
