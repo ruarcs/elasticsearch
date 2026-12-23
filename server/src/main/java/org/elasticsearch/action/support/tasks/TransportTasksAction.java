@@ -233,7 +233,8 @@ public abstract class TransportTasksAction<
                 if (cancellableTask != null) {
                     cancellableTask.ensureNotCancelled();
                 }
-                return super.reserveResponseBytes(arrivedBytes, unchargedBytes);
+                // This breaker isn't the request breaker that network buffers are charged to, so there is no discount to apply.
+                return super.reserveResponseBytes(arrivedBytes, arrivedBytes);
             }
 
             @Override

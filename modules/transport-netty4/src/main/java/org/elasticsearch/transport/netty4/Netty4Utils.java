@@ -50,6 +50,9 @@ public class Netty4Utils {
 
     private static final AtomicBoolean isAvailableProcessorsSet = new AtomicBoolean();
 
+    /** The label the breaker is given for the charge on client channel read buffers. */
+    private static final String READ_BUFFER_LABEL = "network_read_buffer";
+
     /**
      * Set the number of available processors that Netty uses for sizing various resources (e.g., thread pools).
      *
@@ -117,14 +120,11 @@ public class Netty4Utils {
         return new ReleasableBytesReference(toBytesReference(buffer), toRefCounted(buffer));
     }
 
-    /** The label the breaker is given for the charge on client channel read buffers. */
-    private static final String READ_BUFFER_LABEL = "network_read_buffer";
-
     /**
      * Like {@link #toReleasableBytesReference(ByteBuf)}, but when {@code breaker} isn't null it is charged the buffer's allocated size now,
      * without breaking, and gets it back when the buffer is released for the last time. The result is marked as buffer charged.
-     * The charge is the buffer's whole allocation, not just the bytes in it. {@code NettyByteBufSizer} may have shrunk the capacity, but
-     * the pool memory is still held, and {@code writerIndex() + maxFastWritableBytes()} still counts it.
+     * The charge is the buffer's whole allocation, which {@code NettyByteBufSizer} may have shrunk the capacity of but not the pool memory
+     * behind it, so it is {@code writerIndex() + maxFastWritableBytes()}.
      */
     public static ReleasableBytesReference toReleasableBytesReference(final ByteBuf buffer, @Nullable CircuitBreaker breaker) {
         if (breaker == null) {
