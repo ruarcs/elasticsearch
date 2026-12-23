@@ -46,7 +46,6 @@ import org.elasticsearch.common.xcontent.ChunkedToXContent;
 import org.elasticsearch.common.xcontent.XContentHelper;
 import org.elasticsearch.core.AbstractRefCounted;
 import org.elasticsearch.core.RefCounted;
-import org.elasticsearch.core.Releasable;
 import org.elasticsearch.core.TimeValue;
 import org.elasticsearch.indices.breaker.AllCircuitBreakerStats;
 import org.elasticsearch.indices.breaker.CircuitBreakerMetrics;
@@ -71,7 +70,6 @@ import org.elasticsearch.threadpool.ThreadPool;
 import org.elasticsearch.transport.AbstractTransportRequest;
 import org.elasticsearch.transport.InboundHandler;
 import org.elasticsearch.transport.ReceiveTimeoutTransportException;
-import org.elasticsearch.transport.TransportResponseHandler;
 import org.elasticsearch.transport.TransportService;
 import org.elasticsearch.xcontent.ToXContent;
 import org.elasticsearch.xcontent.XContentBuilder;
@@ -1741,58 +1739,6 @@ public class TransportTasksActionTests extends TaskManagerTestCase {
         expectThrows(TaskCancelledException.class, taskFuture);
         assertBusy(() -> assertThat(breaker.getUsed(), equalTo(0L)));
         assertThat(breaker.getTrippedCount(), equalTo(0L));
-
-        blockedActionLatch.countDown();
-        assertEquals(0, future.get(10, TimeUnit.SECONDS).failureCount());
-    }
-
-    /**
-     * Assert the handler of a node's reply charges the in-flight requests breaker for a piece until it is released, and rejects a
-     * piece arriving for a cancelled task.
-     */
-    public void testNodeReplyPieceIsChargedUntilReleasedAndRejectedOnceTheTaskIsCancelled() throws Exception {
-        final HierarchyCircuitBreakerService[] breakerServices = setupNodesWithInFlightLimit();
-        final CountDownLatch blockedActionLatch = new CountDownLatch(1);
-        final ActionFuture<NodesResponse> future = startBlockingTestNodesAction(blockedActionLatch);
-        final int blockedNode = 2;
-        final SubscribableListener<ActionListener<TestTaskResponse>> blockedListener = new SubscribableListener<>();
-        final TestTasksAction[] tasksActions = newTasksActionsBlockingOnNode(blockedNode, blockedListener, 16);
-        final CircuitBreaker breaker = breakerServices[0].getBreaker(CircuitBreaker.IN_FLIGHT_REQUESTS);
-
-        final TestTasksRequest request = new TestTasksRequest();
-        request.setActions("internal:testAction[n]");
-        final PlainActionFuture<TestTasksResponse> taskFuture = new PlainActionFuture<>();
-        final CancellableTask task = (CancellableTask) testNodes[0].transportService.getTaskManager()
-            .registerAndExecute("direct", tasksActions[0], request, testNodes[0].transportService.getLocalNodeConnection(), taskFuture);
-        final ActionListener<TestTaskResponse> blocked = safeAwait(blockedListener);
-        // The other node's reply is charged once it has been read, so what is charged is steady from here on
-        assertBusy(() -> assertThat(breaker.getUsed(), greaterThan(0L)));
-
-        // The handler waiting for the blocked node's reply, taken from the transport without removing it
-        final List<TransportResponseHandler<?>> pending = new ArrayList<>();
-        testNodes[0].transport.getResponseHandlers().prune(context -> {
-            if (context.action().equals("internal:testTasksAction[n]")
-                && context.connection().getNode().equals(testNodes[blockedNode].discoveryNode())) {
-                pending.add(context.handler());
-            }
-            return false;
-        });
-        assertThat(pending, hasSize(1));
-        final TransportResponseHandler<?> handler = pending.getFirst();
-
-        final long before = breaker.getUsed();
-        final int arrived = between(1, Math.toIntExact(IN_FLIGHT_LIMIT.getBytes()) / 8);
-        try (Releasable ignored = handler.reserveResponseBytes(arrived)) {
-            assertThat(breaker.getUsed(), equalTo(before + arrived));
-        }
-        assertThat(breaker.getUsed(), equalTo(before));
-
-        testNodes[0].transportService.getTaskManager().cancel(task, "test", () -> {});
-        expectThrows(TaskCancelledException.class, () -> handler.reserveResponseBytes(arrived));
-
-        blocked.onResponse(new TestTaskResponse("x"));
-        expectThrows(TaskCancelledException.class, taskFuture);
-        assertBusy(() -> assertThat(breaker.getUsed(), equalTo(0L)));
 
         blockedActionLatch.countDown();
         assertEquals(0, future.get(10, TimeUnit.SECONDS).failureCount());

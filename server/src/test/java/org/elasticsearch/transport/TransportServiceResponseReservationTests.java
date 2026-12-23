@@ -40,7 +40,7 @@ public class TransportServiceResponseReservationTests extends ESTestCase {
 
     /**
      * {@link TransportService} wraps every response handler, and a child request's once more. Each wrapper must forward
-     * {@link TransportResponseHandler#reserveResponseBytes} with the bytes unchanged, or a handler that reserves silently stops.
+     * {@link TransportResponseHandler#reserveResponseBytes}, or a handler that reserves silently stops.
      */
     public void testWrappedHandlersReserveResponseBytes() {
         final DiscoveryNode localNode = DiscoveryNodeUtils.create("local");
@@ -120,7 +120,6 @@ public class TransportServiceResponseReservationTests extends ESTestCase {
         assertThat(reserved.get(), equalTo(0L));
     }
 
-    /** A handler that holds what it is asked to reserve in {@code reserved}. */
     private static TransportResponseHandler<ActionResponse.Empty> reserving(AtomicLong reserved) {
         return new TransportResponseHandler<>() {
             @Override

@@ -50,7 +50,6 @@ import org.elasticsearch.test.tasks.MockTaskManager;
 import org.elasticsearch.threadpool.TestThreadPool;
 import org.elasticsearch.threadpool.ThreadPool;
 import org.elasticsearch.transport.AbstractSimpleTransportTestCase;
-import org.elasticsearch.transport.Transport;
 import org.elasticsearch.transport.TransportRequest;
 import org.elasticsearch.transport.TransportService;
 import org.elasticsearch.transport.TransportSettings;
@@ -196,19 +195,18 @@ public abstract class TaskManagerTestCase extends ESTestCase {
                 return discoveryNode.get();
             };
             TaskManager taskManager = MockTaskManager.create(settings, threadPool, emptySet(), Tracer.NOOP, name);
-            transport = new Netty4Transport(
-                settings,
-                TransportVersion.current(),
-                threadPool,
-                new NetworkService(Collections.emptyList()),
-                PageCacheRecycler.NON_RECYCLING_INSTANCE,
-                new NamedWriteableRegistry(ClusterModule.getNamedWriteables()),
-                circuitBreakerService,
-                new SharedGroupFactory(settings)
-            );
             transportService = new TransportService(
                 settings,
-                transport,
+                new Netty4Transport(
+                    settings,
+                    TransportVersion.current(),
+                    threadPool,
+                    new NetworkService(Collections.emptyList()),
+                    PageCacheRecycler.NON_RECYCLING_INSTANCE,
+                    new NamedWriteableRegistry(ClusterModule.getNamedWriteables()),
+                    circuitBreakerService,
+                    new SharedGroupFactory(settings)
+                ),
                 threadPool,
                 TransportService.NOOP_TRANSPORT_INTERCEPTOR,
                 boundTransportAddressDiscoveryNodeFunction,
@@ -250,7 +248,6 @@ public abstract class TaskManagerTestCase extends ESTestCase {
         public final AtomicReference<BiConsumer<ActionRequest, ActionListener<?>>> clientBehaviour = new AtomicReference<>();
         public final ClusterService clusterService;
         public final TransportService transportService;
-        public final Transport transport;
         private final SetOnce<DiscoveryNode> discoveryNode = new SetOnce<>();
         public final TransportListTasksAction transportListTasksAction;
         public final TransportCancelTasksAction transportCancelTasksAction;

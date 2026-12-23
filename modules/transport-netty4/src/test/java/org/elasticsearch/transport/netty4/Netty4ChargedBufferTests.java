@@ -212,17 +212,19 @@ public class Netty4ChargedBufferTests extends ESTestCase {
     }
 
     /**
-     * Assert a response still held after its channel is closed keeps its buffers charged until it is released.
+     * Assert a response still held after its channel is closed keeps its buffers charged, on top of what arrived, until it is released.
      */
     public void testHeldResponseStaysChargedAfterChannelCloses() throws Exception {
         byte[] message = serializedResponse(randomByteArrayOfLength(between(50_000, 100_000)));
+        List<Integer> chunks = chunkSizes(message.length);
+        long offHeld = readPlainAndRelease(message, chunks, false).heldUsed;
         Client client = newClient(false, true);
-        client.feedPlain(message, 0, message.length, chunkSizes(message.length));
+        client.feedPlain(message, 0, message.length, chunks);
         assertThat(client.messages.size(), equalTo(1));
         long heldWithMessage = breaker.getUsed();
         client.closeChannelOnly();
         assertThat("channel closed, message not released", breaker.getUsed(), equalTo(heldWithMessage));
-        assertThat(heldWithMessage, greaterThan(client.chargedBytes));
+        assertThat(heldWithMessage, equalTo(client.chargedBytes + offHeld));
 
         client.messages.forEach(InboundMessage::close);
         assertThat(breaker.getUsed(), equalTo(0L));

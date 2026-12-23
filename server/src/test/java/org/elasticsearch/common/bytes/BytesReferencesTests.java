@@ -104,6 +104,33 @@ public class BytesReferencesTests extends ESTestCase {
     }
 
     /**
+     * Assert asking for the uncharged bytes of a charged reference that has been released fails, because using it is a bug even though
+     * a charged reference would answer zero.
+     */
+    public void testReleasedChargedReferenceIsRejected() {
+        ReleasableBytesReference charged = chargedPart(between(1, 200));
+        charged.decRef();
+        expectThrows(AssertionError.class, () -> BytesReferences.unchargedBytes(charged));
+    }
+
+    /**
+     * Assert asking for the uncharged bytes of a composite fails when one of its charged parts has been released.
+     */
+    public void testCompositeHoldingReleasedChargedPartIsRejected() {
+        ReleasableBytesReference charged = chargedPart(between(1, 200));
+        ReleasableBytesReference plain = ReleasableBytesReference.wrap(randomBytes(between(1, 200)));
+        BytesReference composite = randomBoolean()
+            ? CompositeBytesReference.of(charged, plain)
+            : CompositeBytesReference.of(plain, charged);
+        charged.decRef();
+        try {
+            expectThrows(AssertionError.class, () -> BytesReferences.unchargedBytes(composite));
+        } finally {
+            plain.decRef();
+        }
+    }
+
+    /**
      * Adds {@code count} parts of random length to {@code parts}, each randomly a bare array, an uncharged releasable reference or a
      * charged one. Always includes a charged and an uncharged part so that the sum is mixed.
      *

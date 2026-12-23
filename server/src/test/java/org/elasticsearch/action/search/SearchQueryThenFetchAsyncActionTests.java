@@ -1378,28 +1378,6 @@ public class SearchQueryThenFetchAsyncActionTests extends ESTestCase {
         int maxConcurrentShardRequests,
         List<Exception> failures
     ) {
-        return newSearchThatMustNotFinish(
-            searchTransportService,
-            lookup,
-            shardsIter,
-            resultConsumer,
-            batched,
-            maxConcurrentShardRequests,
-            failures,
-            newLimitedBreaker(ShardResponseReservationTests.TRIPPING_LIMIT)
-        );
-    }
-
-    private SearchQueryThenFetchAsyncAction newSearchThatMustNotFinish(
-        SearchTransportService searchTransportService,
-        Map<String, Transport.Connection> lookup,
-        List<SearchShardIterator> shardsIter,
-        QueryPhaseResultConsumer resultConsumer,
-        boolean batched,
-        int maxConcurrentShardRequests,
-        List<Exception> failures,
-        CircuitBreaker breaker
-    ) {
         SearchRequest request = new SearchRequest().allowPartialSearchResults(true);
         request.setMaxConcurrentShardRequests(maxConcurrentShardRequests);
         return new SearchQueryThenFetchAsyncAction(
@@ -1412,7 +1390,7 @@ public class SearchQueryThenFetchAsyncActionTests extends ESTestCase {
             Collections.emptyMap(),
             EsExecutors.DIRECT_EXECUTOR_SERVICE,
             resultConsumer,
-            breaker,
+            newLimitedBreaker(ShardResponseReservationTests.TRIPPING_LIMIT),
             request,
             ActionListener.wrap(r -> fail("the search must fail"), failures::add),
             shardsIter,

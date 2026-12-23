@@ -40,12 +40,10 @@ public class HeldReindexPageRequestBreakerIT extends SecurityIntegTestCase {
     private long sourceBytes;
 
     /**
-     * Assert a reindex whose response is read over TLS is rejected by the request breaker when the setting is on and is not when it is
-     * off, for a limit of 1.5 times the source bytes, and that it is not rejected when the setting is on and the limit is 3 times the
-     * source bytes. With the setting on the response is counted when it arrives and again when it is read into charged buffers, which
-     * is about 2 to 2.25 times its size, so the roomy limit is above that and the tight one below it. This shows the read charge adds
-     * to what the breaker holds. It does not show the charge is the allocated size, because with assertions on the allocator is wrapped
-     * and the charge is only the payload, nor that held hits are charged once.
+     * Assert a reindex whose response is read over TLS is rejected by the request breaker with the setting on and not with it off at a
+     * limit of 1.5 times the source bytes, and is not rejected with it on at 3 times. With the setting on the response counts on arrival
+     * and again when read, about 2 to 2.25 times its size, so 1.5 times is below that and 3 times above it. Assertions wrap the
+     * allocator, so the charge seen here is the payload and isn't shown to equal the allocated size.
      */
     public void testReadChargeTripsRequestBreakerOnlyWhenSettingIsOn() throws Exception {
         indexLargeDocs();
