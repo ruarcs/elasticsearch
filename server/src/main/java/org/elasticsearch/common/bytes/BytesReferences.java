@@ -30,7 +30,7 @@ public final class BytesReferences {
         }
         if (reference instanceof CompositeBytesReference composite) {
             long bytes = 0;
-            for (BytesReference part : composite.parts()) {
+            for (BytesReference part : composite.componentReferences()) {
                 bytes += unchargedBytes(part);
             }
             return bytes;

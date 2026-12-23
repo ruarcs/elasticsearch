@@ -109,11 +109,6 @@ public final class CompositeBytesReference extends AbstractBytesReference {
         this.ramBytesUsed = ramBytesUsed;
     }
 
-    /** The references this one joins, which callers must not modify. */
-    BytesReference[] parts() {
-        return references;
-    }
-
     @Override
     public byte get(int index) {
         final int i = getOffsetIndex(index);
