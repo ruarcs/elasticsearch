@@ -89,6 +89,40 @@ public class ShardResponseReservationTests extends ESTestCase {
         assertThat(trips, contains(sameInstance(trip)));
     }
 
+    /**
+     * Assert a piece reserved with its uncharged part adds only that part to the breaker, gives back exactly that part, and counts the
+     * whole piece in the total that arrived.
+     */
+    public void testReservingUnchargedPartAddsAndReleasesOnlyThatPart() {
+        CircuitBreaker breaker = newLimitedBreaker(TRIPPING_LIMIT);
+        ShardResponseReservation reservation = new ShardResponseReservation(breaker, ShardResponseReservation.BREAKER_LABEL, e -> {});
+        int arrived = between(1, 1000);
+        int uncharged = between(0, Math.min(arrived, (int) TRIPPING_LIMIT.getBytes()));
+
+        Releasable piece = reservation.reserve(arrived, uncharged);
+        assertThat(breaker.getUsed(), equalTo((long) uncharged));
+        assertThat(reservation.reservedTotal(), equalTo((long) arrived));
+        piece.close();
+        assertThat(breaker.getUsed(), equalTo(0L));
+        assertThat(reservation.reservedTotal(), equalTo((long) arrived));
+    }
+
+    /**
+     * Assert a piece with nothing uncharged still trips when the breaker is already at its limit, so a response arriving over a full
+     * breaker is rejected even though the piece adds nothing.
+     */
+    public void testPieceWithNothingUnchargedStillTripsWhenBreakerIsAtItsLimit() {
+        CircuitBreaker breaker = newLimitedBreaker(TRIPPING_LIMIT);
+        ShardResponseReservation reservation = new ShardResponseReservation(breaker, ShardResponseReservation.BREAKER_LABEL, e -> {});
+        long overLimit = TRIPPING_LIMIT.getBytes() + between(1, 100);
+        breaker.addWithoutBreaking(overLimit);
+
+        expectThrows(CircuitBreakingException.class, () -> reservation.reserve(between(1, 1000), 0));
+        assertThat(reservation.reservedTotal(), equalTo(0L));
+        assertTrue(reservation.reportTrip());
+        breaker.addWithoutBreaking(-overLimit);
+    }
+
     public void testReservedTotalCountsOnlyWhatWasReserved() {
         CircuitBreaker breaker = newLimitedBreaker(TRIPPING_LIMIT);
         ShardResponseReservation reservation = new ShardResponseReservation(breaker, ShardResponseReservation.BREAKER_LABEL, e -> {});

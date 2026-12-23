@@ -21,15 +21,17 @@ import org.elasticsearch.reindex.ReindexSettings;
 import org.elasticsearch.test.ESIntegTestCase.ClusterScope;
 import org.elasticsearch.test.ESIntegTestCase.Scope;
 import org.elasticsearch.test.SecurityIntegTestCase;
+import org.elasticsearch.transport.TransportSettings;
 
 import java.util.ArrayList;
 import java.util.Collection;
 
 import static org.elasticsearch.test.hamcrest.ElasticsearchAssertions.assertAcked;
+import static org.hamcrest.Matchers.empty;
 
 /**
- * Runs a reindex over a TLS transport between two real nodes, from a node with a limit on its REQUEST breaker, and checks that the
- * charge for the allocated size of the read buffers counts against that limit.
+ * Runs a reindex over a TLS transport between two real nodes, from a node with a limit on its REQUEST breaker, and checks that a
+ * response read into charged buffers is counted once against that limit.
  */
 @ClusterScope(scope = Scope.TEST, numDataNodes = 2, numClientNodes = 0, supportsDedicatedMasters = false)
 public class HeldReindexPageRequestBreakerIT extends SecurityIntegTestCase {
@@ -38,22 +40,22 @@ public class HeldReindexPageRequestBreakerIT extends SecurityIntegTestCase {
     private long sourceBytes;
 
     /**
-     * Assert a reindex whose response is read over TLS is rejected by the request breaker when the setting is on and is not when it is
-     * off, for a limit of 1.5 times the source bytes, and that it is not rejected when the setting is on and the limit is 3 times the
-     * source bytes. The tight limit is below what the response needs on arrival with the setting on, so this shows the read charge
-     * counts against the limit and not how the held page is charged.
+     * Assert a reindex whose response is read over TLS finishes with the setting on and off for a limit of 1.25 times the source bytes,
+     * and is rejected by the request breaker with the setting on for a limit of half the source bytes. The response, with the setting
+     * on, is held at about the size it arrives with, so a limit just above that is enough: counting the bytes that arrive in the charged
+     * buffers as well would need about twice that. The rejection shows the limit is enforced on that node.
      */
-    public void testReadChargeTripsRequestBreakerOnlyWhenSettingIsOn() throws Exception {
+    public void testResponseReadIntoChargedBuffersIsCountedOnceAgainstTheLimit() throws Exception {
         indexLargeDocs();
         updateClusterSettings(Settings.builder().put(ReindexSettings.REINDEX_MEMORY_ACCOUNTING_THRESHOLD_SETTING.getKey(), "1kb"));
 
-        String tight = startCoordinatorWithLimit((long) (sourceBytes * 1.5));
+        String roomy = startCoordinatorWithLimit(sourceBytes + sourceBytes / 4);
         boolean onFirst = randomBoolean();
-        assertEquals(onFirst, reindexTrips(tight, onFirst));
-        assertEquals(onFirst == false, reindexTrips(tight, onFirst == false));
+        assertFalse(reindexTrips(roomy, onFirst));
+        assertFalse(reindexTrips(roomy, onFirst == false));
 
-        String roomy = startCoordinatorWithLimit(sourceBytes * 3);
-        assertFalse(reindexTrips(roomy, true));
+        String tight = startCoordinatorWithLimit(sourceBytes / 2);
+        assertTrue(reindexTrips(tight, true));
     }
 
     @Override
@@ -70,12 +72,14 @@ public class HeldReindexPageRequestBreakerIT extends SecurityIntegTestCase {
 
     /**
      * The test cluster makes a node's request breaker a no-op on one random node in ten, which charges nothing for held hits.
+     * Compression is off so the bytes that arrive are the size of the response whatever the test cluster would pick.
      */
     @Override
     protected Settings nodeSettings(int nodeOrdinal, Settings otherSettings) {
         return Settings.builder()
             .put(super.nodeSettings(nodeOrdinal, otherSettings))
             .put(HierarchyCircuitBreakerService.REQUEST_CIRCUIT_BREAKER_TYPE_SETTING.getKey(), "memory")
+            .put(TransportSettings.TRANSPORT_COMPRESS.getKey(), "false")
             .build();
     }
 
@@ -125,19 +129,31 @@ public class HeldReindexPageRequestBreakerIT extends SecurityIntegTestCase {
         return tripped;
     }
 
+    /**
+     * Reindexes through the coordinator and returns whether the request breaker rejected it. Any other failure fails the test, and a
+     * reindex that is not rejected must have copied every document.
+     */
     private boolean trips(String coordinator) {
+        BulkByPaginatedSearchResponse response;
         try {
-            BulkByPaginatedSearchResponse response = new ReindexRequestBuilder(client(coordinator)).source("source")
-                .destination("dest")
-                .get();
-            return response.getSearchFailures()
-                .stream()
-                .anyMatch(f -> ExceptionsHelper.unwrap(f.getReason(), CircuitBreakingException.class) != null)
-                || response.getBulkFailures()
-                    .stream()
-                    .anyMatch(f -> ExceptionsHelper.unwrap(f.getCause(), CircuitBreakingException.class) != null);
+            response = new ReindexRequestBuilder(client(coordinator)).source("source").destination("dest").get();
         } catch (Exception e) {
-            return ExceptionsHelper.unwrap(e, CircuitBreakingException.class) != null;
+            if (ExceptionsHelper.unwrap(e, CircuitBreakingException.class) != null) {
+                return true;
+            }
+            throw e;
         }
+        boolean tripped = response.getSearchFailures()
+            .stream()
+            .anyMatch(f -> ExceptionsHelper.unwrap(f.getReason(), CircuitBreakingException.class) != null)
+            || response.getBulkFailures()
+                .stream()
+                .anyMatch(f -> ExceptionsHelper.unwrap(f.getCause(), CircuitBreakingException.class) != null);
+        if (tripped == false) {
+            assertThat(response.getSearchFailures(), empty());
+            assertThat(response.getBulkFailures(), empty());
+            assertEquals(docs, response.getCreated() + response.getUpdated());
+        }
+        return tripped;
     }
 }

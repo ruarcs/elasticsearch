@@ -21,6 +21,7 @@ import org.elasticsearch.common.io.stream.StreamInput;
 import org.elasticsearch.common.settings.Settings;
 import org.elasticsearch.common.unit.ByteSizeValue;
 import org.elasticsearch.common.util.concurrent.ThreadContext;
+import org.elasticsearch.core.AbstractRefCounted;
 import org.elasticsearch.core.Releasable;
 import org.elasticsearch.core.Tuple;
 import org.elasticsearch.tasks.TaskCancelledException;
@@ -513,7 +514,7 @@ public class InboundAggregatorTests extends ESTestCase {
         final AtomicInteger asked = new AtomicInteger();
         final ReservingResponseHandler responseHandler = new ReservingResponseHandler(newLimitedBreaker(ByteSizeValue.ofKb(1))) {
             @Override
-            public Releasable reserveResponseBytes(int bytes) {
+            public Releasable reserveResponseBytes(int arrivedBytes, int unchargedBytes) {
                 asked.incrementAndGet();
                 return NO_RESERVATION;
             }
@@ -537,7 +538,7 @@ public class InboundAggregatorTests extends ESTestCase {
     public void testHandshakeAndErrorResponsesAreNotReserved() throws IOException {
         final ReservingResponseHandler responseHandler = new ReservingResponseHandler(newLimitedBreaker(ByteSizeValue.ofKb(1))) {
             @Override
-            public Releasable reserveResponseBytes(int bytes) {
+            public Releasable reserveResponseBytes(int arrivedBytes, int unchargedBytes) {
                 throw new AssertionError("must not be reserved");
             }
         };
@@ -605,11 +606,11 @@ public class InboundAggregatorTests extends ESTestCase {
         final AtomicInteger asked = new AtomicInteger();
         final ReservingResponseHandler responseHandler = new ReservingResponseHandler(newLimitedBreaker(ByteSizeValue.ofKb(1))) {
             @Override
-            public Releasable reserveResponseBytes(int bytes) {
+            public Releasable reserveResponseBytes(int arrivedBytes, int unchargedBytes) {
                 if (asked.getAndIncrement() == 1) {
                     throw new TaskCancelledException("cancelled");
                 }
-                return super.reserveResponseBytes(bytes);
+                return super.reserveResponseBytes(arrivedBytes, unchargedBytes);
             }
         };
         final long requestId = randomNonNegativeLong();
@@ -671,6 +672,77 @@ public class InboundAggregatorTests extends ESTestCase {
         assertFalse(fragment.hasReferences());
     }
 
+    /**
+     * Assert that a response fragment is reserved as what arrived and what was not already charged as a network buffer, while a request
+     * fragment is still charged in full to the in-flight requests breaker whether or not its buffer was charged.
+     */
+    public void testResponseFragmentsAreReservedByArrivedAndUnchargedBytesButRequestsInFull() throws IOException {
+        final ReservingResponseHandler responseHandler = new ReservingResponseHandler(newLimitedBreaker(ByteSizeValue.ofKb(1)));
+        final long requestId = randomNonNegativeLong();
+        aggregator = responseAggregator(circuitBreaker, requestId, responseHandler);
+
+        startAggregatingResponse(requestId, TransportStatus.setResponse((byte) 0));
+        final int chargedLength = between(1, 100);
+        final int plainLength = between(1, 100);
+        final ReleasableBytesReference charged = chargedFragment(chargedLength);
+        final ReleasableBytesReference plain = fragment(plainLength);
+        aggregator.aggregate(charged);
+        aggregator.aggregate(plain);
+        charged.close();
+        plain.close();
+        assertThat(responseHandler.reserved, equalTo(List.of(chargedLength, plainLength)));
+        assertThat(responseHandler.unchargedReserved, equalTo(List.of(0, plainLength)));
+        aggregator.close();
+
+        final CircuitBreaker inFlightBreaker = newLimitedBreaker(ByteSizeValue.ofKb(1));
+        aggregator = new InboundAggregator(() -> inFlightBreaker, action -> true);
+        startAggregating(randomBoolean(), between(1, 1000));
+        final ReleasableBytesReference requestFragment = chargedFragment(chargedLength);
+        aggregator.aggregate(requestFragment);
+        requestFragment.close();
+        assertThat(inFlightBreaker.getUsed(), equalTo((long) chargedLength));
+        aggregator.close();
+        assertThat(inFlightBreaker.getUsed(), equalTo(0L));
+    }
+
+    /**
+     * Assert that a response whose buffer is already charged, at between 1x and 1.25x the bytes that arrived, is not cut short on arrival
+     * when the breaker has room for that charge, while the same bytes in an uncharged buffer are cut short when they exceed the limit.
+     */
+    public void testResponseInChargedBufferIsNotRejectedOnArrivalWhileUnchargedOneIs() throws IOException {
+        final int length = between(100, 1000);
+        final long allocated = length + between(0, length / 4);
+        final long limit = allocated + between(0, length - 1);
+
+        final CircuitBreaker chargedBreaker = newLimitedBreaker(ByteSizeValue.ofBytes(limit));
+        chargedBreaker.addWithoutBreaking(allocated);
+        final ReservingResponseHandler chargedHandler = new ReservingResponseHandler(chargedBreaker);
+        final long chargedId = randomNonNegativeLong();
+        aggregator = responseAggregator(circuitBreaker, chargedId, chargedHandler);
+        startAggregatingResponse(chargedId, TransportStatus.setResponse((byte) 0));
+        final ReleasableBytesReference charged = chargedFragment(length);
+        aggregator.aggregate(charged);
+        charged.close();
+        assertTrue(charged.hasReferences());
+        assertThat(chargedBreaker.getTrippedCount(), equalTo(0L));
+        assertThat(chargedBreaker.getUsed(), equalTo(allocated));
+        try (InboundMessage aggregated = aggregator.finishAggregation()) {
+            assertFalse(aggregated.isShortCircuit());
+        }
+        chargedBreaker.addWithoutBreaking(-allocated);
+
+        final CircuitBreaker plainBreaker = newLimitedBreaker(ByteSizeValue.ofBytes(length - 1));
+        final ReservingResponseHandler plainHandler = new ReservingResponseHandler(plainBreaker);
+        final long plainId = randomNonNegativeLong();
+        aggregator = responseAggregator(circuitBreaker, plainId, plainHandler);
+        startAggregatingResponse(plainId, TransportStatus.setResponse((byte) 0));
+        final ReleasableBytesReference plain = fragment(length);
+        aggregator.aggregate(plain);
+        plain.close();
+        assertFalse(plain.hasReferences());
+        assertThat(plainBreaker.getTrippedCount(), equalTo(1L));
+    }
+
     private static InboundAggregator responseAggregator(
         CircuitBreaker inFlightBreaker,
         long requestId,
@@ -694,12 +766,17 @@ public class InboundAggregatorTests extends ESTestCase {
         }
     }
 
+    private static ReleasableBytesReference chargedFragment(int length) {
+        return new ReleasableBytesReference(new BytesArray(randomByteArrayOfLength(length)), AbstractRefCounted.of(() -> {}), true);
+    }
+
     /**
      * Stands in for a search handler: reserves each piece of its response on its own breaker and records the sizes.
      */
     private static class ReservingResponseHandler implements TransportResponseHandler<TransportResponse> {
         private final CircuitBreaker breaker;
         private final List<Integer> reserved = new ArrayList<>();
+        private final List<Integer> unchargedReserved = new ArrayList<>();
 
         ReservingResponseHandler(CircuitBreaker breaker) {
             this.breaker = breaker;
@@ -707,9 +784,15 @@ public class InboundAggregatorTests extends ESTestCase {
 
         @Override
         public Releasable reserveResponseBytes(int bytes) {
-            reserved.add(bytes);
-            breaker.addEstimateBytesAndMaybeBreak(bytes, "response");
-            return () -> breaker.addWithoutBreaking(-bytes);
+            return reserveResponseBytes(bytes, bytes);
+        }
+
+        @Override
+        public Releasable reserveResponseBytes(int arrivedBytes, int unchargedBytes) {
+            reserved.add(arrivedBytes);
+            unchargedReserved.add(unchargedBytes);
+            breaker.addEstimateBytesAndMaybeBreak(unchargedBytes, "response");
+            return () -> breaker.addWithoutBreaking(-unchargedBytes);
         }
 
         @Override

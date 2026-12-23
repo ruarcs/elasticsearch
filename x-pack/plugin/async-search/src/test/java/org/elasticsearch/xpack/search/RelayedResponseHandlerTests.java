@@ -46,7 +46,10 @@ public class RelayedResponseHandlerTests extends ESTestCase {
 
     private static final int ARRIVED_BYTES = 1024;
 
-    /** The size the response arrived with, plus the heap of its hits, stays charged until the response is released. */
+    /**
+     * The size the response arrived with, plus the heap of its hits, stays charged until the response is released, also when part of
+     * what arrived was already charged as a network buffer and so reserved nothing.
+     */
     public void testChargesTheResponseItKeepsUntilReleased() {
         CircuitBreaker breaker = requestBreaker("1mb");
         AtomicReference<AsyncSearchResponse> received = new AtomicReference<>();
@@ -119,8 +122,9 @@ public class RelayedResponseHandlerTests extends ESTestCase {
 
     private static void arrive(TransportGetAsyncSearchAction.RelayedResponseHandler handler) {
         int first = between(1, ARRIVED_BYTES - 1);
-        Releasable firstPiece = handler.reserveResponseBytes(first);
-        Releasable secondPiece = handler.reserveResponseBytes(ARRIVED_BYTES - first);
+        int second = ARRIVED_BYTES - first;
+        Releasable firstPiece = handler.reserveResponseBytes(first, between(0, first));
+        Releasable secondPiece = handler.reserveResponseBytes(second, between(0, second));
         firstPiece.close();
         secondPiece.close();
     }
