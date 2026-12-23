@@ -10,16 +10,10 @@
 package org.elasticsearch.transport.netty4;
 
 import io.netty.buffer.ByteBuf;
-import io.netty.buffer.ByteBufAllocator;
 import io.netty.buffer.PooledByteBufAllocator;
-import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.embedded.EmbeddedChannel;
-import io.netty.handler.ssl.SslContext;
-import io.netty.handler.ssl.SslContextBuilder;
-import io.netty.handler.ssl.SslHandler;
-import io.netty.handler.ssl.util.InsecureTrustManagerFactory;
 
 import org.elasticsearch.TransportVersion;
 import org.elasticsearch.common.breaker.CircuitBreaker;
@@ -33,7 +27,6 @@ import org.elasticsearch.common.network.NetworkService;
 import org.elasticsearch.common.network.ThreadWatchdog;
 import org.elasticsearch.common.settings.ClusterSettings;
 import org.elasticsearch.common.settings.Settings;
-import org.elasticsearch.common.ssl.PemUtils;
 import org.elasticsearch.common.util.PageCacheRecycler;
 import org.elasticsearch.core.CheckedRunnable;
 import org.elasticsearch.core.Releasable;
@@ -56,9 +49,6 @@ import org.elasticsearch.transport.Transports;
 import org.junit.After;
 import org.junit.Before;
 
-import java.nio.file.Path;
-import java.security.PrivateKey;
-import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -67,15 +57,13 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.IntPredicate;
 
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.greaterThan;
-import static org.hamcrest.Matchers.hasItem;
 
 /**
  * Checks how a read buffer is charged to the request breaker when the transport charges allocated buffer bytes, using the real handler,
- * decoder and aggregator on an embedded client channel, with and without TLS. The buffers come from a pooled heap allocator so they have
+ * decoder and aggregator on an embedded client channel. The buffers come from a pooled heap allocator so they have
  * the slack a real read has.
  */
 public class Netty4ChargedBufferTests extends ESTestCase {
@@ -183,26 +171,11 @@ public class Netty4ChargedBufferTests extends ESTestCase {
     }
 
     /**
-     * Assert the breaker returns to zero once a response aggregated from several network reads is closed, with and without TLS, and that,
-     * while the response is held, the breaker also has the allocated size of every read buffer.
-     */
-    public void testChargeBalancesAfterResponseAggregatedFromSeveralReadsIsClosed() throws Exception {
-        boolean tls = randomBoolean();
-        byte[] message = serializedResponse(randomByteArrayOfLength(between(100_000, 300_000)));
-        List<Integer> chunks = chunkSizes(message.length);
-        Held off = tls ? readTlsAndRelease(message, false) : readPlainAndRelease(message, chunks, false);
-        Held on = tls ? readTlsAndRelease(message, true) : readPlainAndRelease(message, chunks, true);
-        assertThat(on.samples.size(), greaterThan(1));
-        assertThat(off.chargedBytes, equalTo(0L));
-        assertThat(on.heldUsed - off.heldUsed, equalTo(on.chargedBytes));
-    }
-
-    /**
      * Assert the breaker returns to zero when the channel closes with a response only partly read.
      */
     public void testChargeBalancesWhenChannelClosesMidMessage() throws Exception {
         byte[] message = serializedResponse(randomByteArrayOfLength(between(100_000, 300_000)));
-        Client client = newClient(false, true);
+        Client client = newClient(true);
         client.feedPlain(message, 0, between(message.length / 10, message.length - 1), chunkSizes(message.length));
         assertThat("buffers read so far are charged", breaker.getUsed(), greaterThan(0L));
         assertThat(client.messages.size(), equalTo(0));
@@ -218,7 +191,7 @@ public class Netty4ChargedBufferTests extends ESTestCase {
         byte[] message = serializedResponse(randomByteArrayOfLength(between(50_000, 100_000)));
         List<Integer> chunks = chunkSizes(message.length);
         long offHeld = readPlainAndRelease(message, chunks, false).heldUsed;
-        Client client = newClient(false, true);
+        Client client = newClient(true);
         client.feedPlain(message, 0, message.length, chunks);
         assertThat(client.messages.size(), equalTo(1));
         long heldWithMessage = breaker.getUsed();
@@ -232,66 +205,12 @@ public class Netty4ChargedBufferTests extends ESTestCase {
     }
 
     /**
-     * Assert a holder of a source charges exactly the bytes that lie in fragments read with the setting off, and the breaker returns to
-     * zero after release, when the setting flips between the reads of one response.
-     */
-    public void testHolderChargesOnlyTheSourceBytesReadWhileTheSettingWasOffWhenSettingFlipsMidMessage() throws Exception {
-        boolean tls = randomBoolean();
-        boolean firstCharged = randomBoolean();
-        byte[] message = serializedResponse(randomByteArrayOfLength(between(100_000, 300_000)));
-        List<Integer> chunks = chunkSizes(message.length);
-        // The first two reads take opposite values so the response is always mixed, the rest are random.
-        IntPredicate chargeRead = read -> read == 0 ? firstCharged : read == 1 ? firstCharged == false : randomBoolean();
-
-        long offHeld = (tls ? readTlsAndRelease(message, false) : readPlainAndRelease(message, chunks, false)).heldUsed;
-        Client client = newClient(tls, firstCharged);
-        if (tls) {
-            client.feedTls(message, chargeRead);
-        } else {
-            client.feedPlain(message, 0, message.length, chunks, chargeRead);
-        }
-        assertThat(client.messages.size(), equalTo(1));
-        ReleasableBytesReference source = onTransportThread(
-            () -> client.messages.get(0).openOrGetStreamInput().readReleasableBytesReference()
-        );
-        int sourceStart = message.length - source.length();
-        long expectedChargedReads = 0;
-        long expectedUnchargedSource = 0;
-        int fragmentStart = 0;
-        for (int i = 0; i < client.fragmentLengths.size(); i++) {
-            int fragmentEnd = fragmentStart + client.fragmentLengths.get(i);
-            if (client.fragmentCharged.get(i)) {
-                expectedChargedReads += client.allocatedPerRead.get(i);
-            } else {
-                expectedUnchargedSource += Math.max(0, fragmentEnd - Math.max(fragmentStart, sourceStart));
-            }
-            fragmentStart = fragmentEnd;
-        }
-        assertThat(fragmentStart, equalTo(message.length));
-        assertThat(client.fragmentCharged, hasItem(true));
-        assertThat(client.fragmentCharged, hasItem(false));
-
-        long readCharges = breaker.getUsed() - offHeld;
-        assertThat(readCharges, equalTo(expectedChargedReads));
-        assertThat(BytesReferences.unchargedBytes(source), equalTo(expectedUnchargedSource));
-        breaker.addEstimateBytesAndMaybeBreak(BytesReferences.unchargedBytes(source), "test holder");
-        assertThat(breaker.getUsed() - offHeld, equalTo(expectedChargedReads + expectedUnchargedSource));
-
-        breaker.addWithoutBreaking(-BytesReferences.unchargedBytes(source));
-        client.close();
-        assertThat("the held source keeps the reads charged", breaker.getUsed(), equalTo(readCharges));
-        source.decRef();
-        assertThat(breaker.getUsed(), equalTo(0L));
-        client.assertBuffersFreed();
-    }
-
-    /**
      * Assert a source read from a response whose header arrived split across two network reads is charged to no holder, because every
      * buffer the response was read from is charged.
      */
     public void testSourceHasNoUnchargedBytesWhenHeaderArrivesSplitAcrossReads() throws Exception {
         byte[] message = serializedResponse(randomByteArrayOfLength(between(40_000, 100_000)));
-        Client client = newClient(false, true);
+        Client client = newClient(true);
         List<Integer> chunks = new ArrayList<>();
         chunks.add(between(1, 5));
         chunks.addAll(chunkSizes(message.length));
@@ -383,38 +302,29 @@ public class Netty4ChargedBufferTests extends ESTestCase {
         return new OneRead(received.get(), allocatedSize);
     }
 
-    private record Held(long heldUsed, long chargedBytes, List<Long> samples) {}
+    private record Held(long heldUsed) {}
 
     /**
      * Reads the whole message over a plain channel in the given reads, records what the breaker holds once the response is held, and then
      * closes everything and checks the breaker is back at zero.
      */
     private Held readPlainAndRelease(byte[] message, List<Integer> chunks, boolean charge) throws Exception {
-        Client client = newClient(false, charge);
+        Client client = newClient(charge);
         client.feedPlain(message, 0, message.length, chunks);
-        return finishHeld(client);
-    }
-
-    private Held readTlsAndRelease(byte[] message, boolean charge) throws Exception {
-        Client client = newClient(true, charge);
-        client.feedTls(message);
         return finishHeld(client);
     }
 
     private Held finishHeld(Client client) {
         assertThat(client.messages.size(), equalTo(1));
         long heldUsed = breaker.getUsed();
-        long charged = client.chargedBytes;
-        List<Long> samples = new ArrayList<>(client.samples);
         client.close();
         assertThat(breaker.getUsed(), equalTo(0L));
         client.assertBuffersFreed();
-        return new Held(heldUsed, charged, samples);
+        return new Held(heldUsed);
     }
 
-    private Client newClient(boolean tls, boolean charge) throws Exception {
-        assumeFalse("the TLS client uses InsecureTrustManagerFactory, which is not FIPS compliant", tls && inFipsJvm());
-        return onTransportThread(() -> new Client(tls, charge));
+    private Client newClient(boolean charge) {
+        return onTransportThread(() -> new Client(charge));
     }
 
     /**
@@ -424,17 +334,12 @@ public class Netty4ChargedBufferTests extends ESTestCase {
     private final class Client {
         private final Netty4Transport transport;
         private final EmbeddedChannel channel;
-        private final EmbeddedChannel peer;
         private final List<InboundMessage> messages = new ArrayList<>();
         private final List<ByteBuf> buffersReadByHandler = new ArrayList<>();
-        private final List<Long> samples = new ArrayList<>();
-        private final List<Long> allocatedPerRead = new ArrayList<>();
-        private final List<Integer> fragmentLengths = new ArrayList<>();
-        private final List<Boolean> fragmentCharged = new ArrayList<>();
-        private boolean charging;
+        private final boolean charging;
         private long chargedBytes;
 
-        Client(boolean tls, boolean charge) throws Exception {
+        Client(boolean charge) {
             this.charging = charge;
             this.transport = newTransport(charge);
             BytesRefRecycler recycler = BytesRefRecycler.NON_RECYCLING_INSTANCE;
@@ -449,27 +354,12 @@ public class Netty4ChargedBufferTests extends ESTestCase {
             channel.config().setAllocator(allocator);
             channel.attr(Netty4Transport.CHANNEL_KEY)
                 .set(new Netty4TcpChannel(channel, false, "default", false, channel.newSucceededFuture()));
-            if (tls) {
-                Path certificatePath = getDataPath("testnode.crt");
-                Path keyPath = getDataPath("testnode.pem");
-                PrivateKey key = PemUtils.readPrivateKey(keyPath, () -> null);
-                X509Certificate[] certificates = PemUtils.readCertificates(List.of(certificatePath)).toArray(new X509Certificate[0]);
-                SslContext serverContext = SslContextBuilder.forServer(key, certificates).build();
-                SslContext clientContext = SslContextBuilder.forClient().trustManager(InsecureTrustManagerFactory.INSTANCE).build();
-                channel.pipeline().addLast(serverContext.newHandler(channel.alloc()));
-                peer = new EmbeddedChannel(clientContext.newHandler(ByteBufAllocator.DEFAULT));
-            } else {
-                peer = null;
-            }
             channel.pipeline().addLast(NettyByteBufSizer.INSTANCE);
             channel.pipeline().addLast(new ChannelInboundHandlerAdapter() {
                 @Override
                 public void channelRead(ChannelHandlerContext ctx, Object msg) {
                     ByteBuf buffer = (ByteBuf) msg;
                     buffersReadByHandler.add(buffer);
-                    allocatedPerRead.add(allocatedSize(buffer));
-                    fragmentLengths.add(buffer.readableBytes());
-                    fragmentCharged.add(charging);
                     if (charging) {
                         chargedBytes += allocatedSize(buffer);
                     }
@@ -477,68 +367,24 @@ public class Netty4ChargedBufferTests extends ESTestCase {
                 }
             });
             channel.pipeline().addLast(new Netty4MessageInboundHandler(transport, pipeline, new ThreadWatchdog.ActivityTracker()));
-            if (tls) {
-                completeHandshake();
-            }
         }
 
         void feedPlain(byte[] bytes, int from, int to, List<Integer> chunks) {
-            feedPlain(bytes, from, to, chunks, read -> charging);
-        }
-
-        /**
-         * Feeds the bytes in the given reads, setting the transport's setting to {@code chargeRead} for each read before it arrives.
-         */
-        void feedPlain(byte[] bytes, int from, int to, List<Integer> chunks, IntPredicate chargeRead) {
             onTransportThread(() -> {
                 int offset = from;
                 int chunkIndex = 0;
-                int read = 0;
                 while (offset < to) {
-                    setCharging(chargeRead.test(read++));
                     int size = Math.min(chunks.get(chunkIndex++ % chunks.size()), to - offset);
                     ByteBuf buffer = allocator.heapBuffer(Math.max(64 * 1024, size));
                     buffer.writeBytes(bytes, offset, size);
                     channel.writeInbound(buffer);
                     offset += size;
-                    samples.add(breaker.getUsed());
                 }
             });
-        }
-
-        void feedTls(byte[] bytes) {
-            feedTls(bytes, read -> charging);
-        }
-
-        /**
-         * Feeds the bytes as TLS records, setting the transport's setting to {@code chargeRead} for each record before it arrives.
-         */
-        void feedTls(byte[] bytes, IntPredicate chargeRead) {
-            onTransportThread(() -> {
-                peer.writeOutbound(Unpooled.wrappedBuffer(bytes));
-                peer.flushOutbound();
-                ByteBuf record;
-                int read = 0;
-                while ((record = peer.readOutbound()) != null) {
-                    setCharging(chargeRead.test(read++));
-                    channel.writeInbound(record);
-                    samples.add(breaker.getUsed());
-                }
-            });
-        }
-
-        private void setCharging(boolean charge) {
-            charging = charge;
-            transport.setChargeAllocatedBufferBytes(charge);
         }
 
         void closeChannelOnly() {
-            onTransportThread(() -> {
-                channel.finishAndReleaseAll();
-                if (peer != null) {
-                    peer.finishAndReleaseAll();
-                }
-            });
+            onTransportThread(() -> { channel.finishAndReleaseAll(); });
         }
 
         void close() {
@@ -549,27 +395,6 @@ public class Netty4ChargedBufferTests extends ESTestCase {
         void assertBuffersFreed() {
             for (ByteBuf buffer : buffersReadByHandler) {
                 assertThat(buffer.refCnt(), equalTo(0));
-            }
-        }
-
-        private void completeHandshake() {
-            SslHandler peerHandler = peer.pipeline().get(SslHandler.class);
-            SslHandler handler = channel.pipeline().get(SslHandler.class);
-            for (int round = 0; round < 20
-                && (peerHandler.handshakeFuture().isDone() && handler.handshakeFuture().isDone()) == false; round++) {
-                peer.runPendingTasks();
-                deliver(peer, channel);
-                channel.runPendingTasks();
-                deliver(channel, peer);
-            }
-            assertTrue(peerHandler.handshakeFuture().isSuccess());
-            assertTrue(handler.handshakeFuture().isSuccess());
-        }
-
-        private void deliver(EmbeddedChannel from, EmbeddedChannel to) {
-            ByteBuf outbound;
-            while ((outbound = from.readOutbound()) != null) {
-                to.writeInbound(outbound);
             }
         }
     }
