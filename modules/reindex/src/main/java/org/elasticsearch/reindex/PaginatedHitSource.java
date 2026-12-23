@@ -309,7 +309,8 @@ public abstract class PaginatedHitSource {
         private Releasable bodyReleasable;
 
         /**
-         * Whether the bytes backing this batch's hits are reserved, see {@link #setBodyReleasable}.
+         * Whether the bytes backing this batch's hits are reserved, see {@link #setBodyReleasable}. A page whose sources all lie in
+         * charged network buffers, with no coordinator charge to take over, counts as reserved and adds nothing to the breaker.
          */
         public boolean hasReservation() {
             return bodyReleasable != null;

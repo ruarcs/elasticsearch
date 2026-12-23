@@ -117,7 +117,7 @@ public class Netty4Utils {
         return new ReleasableBytesReference(toBytesReference(buffer), toRefCounted(buffer));
     }
 
-    /** The category the held usage metric reports the charge for client channel read buffers under. */
+    /** The label the breaker is given for the charge on client channel read buffers. */
     private static final String READ_BUFFER_LABEL = "network_read_buffer";
 
     /**
