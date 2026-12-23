@@ -75,6 +75,7 @@ dependencies {
   internalClusterTestImplementation(testArtifact(project(xpackModule('esql'))))
   internalClusterTestImplementation project(xpackModule('enrich'))
   internalClusterTestImplementation project(':modules:ingest-common')
+  internalClusterTestImplementation project(':modules:reindex')
   api "com.unboundid:unboundid-ldapsdk:${versions.ldapsdk}"
 
   internalClusterTestImplementation project(path: ':modules:lang-painless')

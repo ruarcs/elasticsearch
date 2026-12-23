@@ -14,6 +14,7 @@ import org.elasticsearch.ElasticsearchParseException;
 import org.elasticsearch.TransportVersion;
 import org.elasticsearch.common.Strings;
 import org.elasticsearch.common.bytes.BytesReference;
+import org.elasticsearch.common.bytes.BytesReferences;
 import org.elasticsearch.common.compress.CompressorFactory;
 import org.elasticsearch.common.document.DocumentField;
 import org.elasticsearch.common.io.stream.StreamInput;
@@ -446,6 +447,16 @@ public final class SearchHit implements Writeable, ToXContentObject, RefCounted 
     public int rawSourceLength() {
         assert hasReferences() : "SearchHit must have a live reference";
         return source == null ? 0 : source.length();
+    }
+
+    /**
+     * Returns the stored byte length of the document source that no existing charge covers, without decompressing the source
+     * or mutating the hit. It is {@link #rawSourceLength()} less the bytes that lie in buffers charged until
+     * they are released.
+     */
+    public long unchargedSourceLength() {
+        assert hasReferences() : "SearchHit must have a live reference";
+        return source == null ? 0 : BytesReferences.unchargedBytes(source);
     }
 
     /**

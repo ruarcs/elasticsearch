@@ -15,6 +15,7 @@ import org.elasticsearch.common.BackoffPolicy;
 import org.elasticsearch.common.breaker.CircuitBreaker;
 import org.elasticsearch.common.breaker.CircuitBreakingException;
 import org.elasticsearch.common.bytes.BytesReference;
+import org.elasticsearch.common.bytes.BytesReferences;
 import org.elasticsearch.common.util.concurrent.ThreadContext;
 import org.elasticsearch.core.Nullable;
 import org.elasticsearch.core.Releasable;
@@ -148,7 +149,8 @@ public abstract class PaginatedHitSource {
      * Charges a local page's source bytes to {@code breaker} until the action releases the page, since its hits pin the transport
      * buffers past the search-side charges. Like {@code RemoteParseContext} for remote. Pages below {@code thresholdBytes} aren't
      * charged, so a very high {@code cluster.reindex.memory_accounting_threshold} turns this off. If the coordinator already charged
-     * the hits ({@code fetch[coordinator]}), that charge is taken over instead of charging them again.
+     * the hits ({@code fetch[coordinator]}), that charge is taken over instead of charging them again. Only the bytes
+     * that no existing charge covers are reserved.
      *
      * @throws CircuitBreakingException if the page does not fit, after releasing the hits
      */
@@ -160,10 +162,12 @@ public abstract class PaginatedHitSource {
         PaginatedHitSource.Response response
     ) {
         long bytes = 0;
+        long unchargedBytes = 0;
         for (PaginatedHitSource.Hit hit : response.getHits()) {
             BytesReference source = hit.getSource();
             if (source != null) {
                 bytes += source.length();
+                unchargedBytes += BytesReferences.unchargedBytes(source);
             }
         }
         if (bytes == 0 || bytes < thresholdBytes) {
@@ -171,7 +175,7 @@ public abstract class PaginatedHitSource {
         }
         Releasable reservation = coordinatorCharge.get();
         if (reservation == null) {
-            reservation = reserveOnBreaker(breaker, label, bytes, response);
+            reservation = unchargedBytes == 0 ? () -> {} : reserveOnBreaker(breaker, label, unchargedBytes, response);
         }
         response.setBodyReleasable(reservation);
     }

@@ -22,7 +22,8 @@ import java.util.Deque;
 import java.util.Map;
 
 /**
- * Estimates the retained heap of a {@link SearchHit}. Not every field is counted, and the value can grow as the hit
+ * Estimates the heap of a {@link SearchHit} that isn't already charged through its buffer, so the bytes of a source that
+ * lie in a charged buffer are left out. Not every field is counted, and the value can grow as the hit
  * materializes more of itself, so a caller charging a breaker must release the amount it charged, never a fresh estimate.
  */
 public final class SearchHitRamUsageEstimator {
@@ -93,6 +94,23 @@ public final class SearchHitRamUsageEstimator {
     }
 
     /**
+     * The bytes of the source of {@code hit} and of its inner hits at every level that lie in buffers already charged to a
+     * circuit breaker, so a caller that charges the bytes the hit was read from can leave these out.
+     */
+    public static long alreadyChargedSourceBytes(SearchHit hit) {
+        long bytes = hit.rawSourceLength() - hit.unchargedSourceLength();
+        Map<String, SearchHits> innerHits = hit.getInnerHits();
+        if (innerHits != null) {
+            for (SearchHits innerHitsForKey : innerHits.values()) {
+                for (SearchHit innerHit : innerHitsForKey.getHits()) {
+                    bytes += alreadyChargedSourceBytes(innerHit);
+                }
+            }
+        }
+        return bytes;
+    }
+
+    /**
      * Like {@link #estimate}, but only the part {@code FetchPhase} doesn't charge, at every level of inner hits: what every hit
      * costs, its sort values, and the inner hit containers. A caller that takes over the charge of the fetch that built
      * {@code hit} adds this to cover all of it.
@@ -119,7 +137,7 @@ public final class SearchHitRamUsageEstimator {
     }
 
     private static long estimate(SearchHit hit, Coverage coverage) {
-        long size = BASE_BYTES + (coverage.sources ? hit.rawSourceLength() : 0);
+        long size = BASE_BYTES + (coverage.sources ? hit.unchargedSourceLength() : 0);
         if (coverage.subPhaseOutput) {
             size += estimateSubPhaseOutput(hit);
         }

@@ -22,6 +22,7 @@ import org.elasticsearch.common.Strings;
 import org.elasticsearch.common.breaker.CircuitBreaker;
 import org.elasticsearch.common.bytes.BytesArray;
 import org.elasticsearch.common.bytes.BytesReference;
+import org.elasticsearch.common.bytes.BytesReferences;
 import org.elasticsearch.common.component.AbstractLifecycleComponent;
 import org.elasticsearch.common.component.Lifecycle;
 import org.elasticsearch.common.io.stream.NamedWriteableRegistry;
@@ -126,6 +127,7 @@ public abstract class TcpTransport extends AbstractLifecycleComponent implements
     // connections while no connect operations is going on
     private final ReadWriteLock closeLock = new ReentrantReadWriteLock();
     private volatile BoundTransportAddress boundAddress;
+    private volatile boolean chargeAllocatedBufferBytes;
 
     private final TransportHandshaker handshaker;
     private final TransportKeepAlive keepAlive;
@@ -232,6 +234,25 @@ public abstract class TcpTransport extends AbstractLifecycleComponent implements
     public void setSlowLogThreshold(TimeValue slowLogThreshold) {
         inboundHandler.setSlowLogThreshold(slowLogThreshold);
         outboundHandler.setSlowLogThreshold(slowLogThreshold);
+    }
+
+    @Override
+    public void setChargeAllocatedBufferBytes(boolean chargeAllocatedBufferBytes) {
+        this.chargeAllocatedBufferBytes = chargeAllocatedBufferBytes;
+    }
+
+    /**
+     * The breaker to charge for the allocated size of a buffer read on {@code channel}, or {@code null} if it shouldn't be charged. Only
+     * client channels are charged, because they carry the responses whose hit sources pin the buffers they were read from. Each read is
+     * charged on its own, so a message read across a setting change is partly charged, which holders of its bytes account for through
+     * {@link BytesReferences#unchargedBytes}.
+     */
+    @Nullable
+    public CircuitBreaker allocatedBufferBreaker(TcpChannel channel) {
+        if (chargeAllocatedBufferBytes == false || channel.isServerChannel()) {
+            return null;
+        }
+        return circuitBreakerService.getBreaker(CircuitBreaker.REQUEST);
     }
 
     /**

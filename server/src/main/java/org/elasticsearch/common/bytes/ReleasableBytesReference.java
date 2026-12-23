@@ -32,6 +32,7 @@ public final class ReleasableBytesReference implements RefCounted, Releasable, B
 
     private BytesReference delegate;
     private final RefCounted refCounted;
+    private final boolean bufferAlreadyCharged;
 
     public static ReleasableBytesReference empty() {
         return EMPTY;
@@ -42,8 +43,18 @@ public final class ReleasableBytesReference implements RefCounted, Releasable, B
     }
 
     public ReleasableBytesReference(BytesReference delegate, RefCounted refCounted) {
+        this(delegate, refCounted, false);
+    }
+
+    /**
+     * @param bufferAlreadyCharged whether a circuit breaker charge for the whole buffer behind {@code delegate} lives and dies with
+     *                      {@code refCounted}. Holders of such a reference don't charge its bytes again, because
+     *                      {@link BytesReferences#unchargedBytes} is 0 for it, and slices inherit that.
+     */
+    public ReleasableBytesReference(BytesReference delegate, RefCounted refCounted, boolean bufferAlreadyCharged) {
         this.delegate = delegate;
         this.refCounted = refCounted;
+        this.bufferAlreadyCharged = bufferAlreadyCharged;
         assert refCounted.hasReferences();
     }
 
@@ -142,7 +153,7 @@ public final class ReleasableBytesReference implements RefCounted, Releasable, B
             return releasable.retain();
         }
         refCounted.incRef();
-        return new ReleasableBytesReference(slice, refCounted);
+        return new ReleasableBytesReference(slice, refCounted, bufferAlreadyCharged);
     }
 
     @Override
@@ -202,13 +213,18 @@ public final class ReleasableBytesReference implements RefCounted, Releasable, B
     @Override
     public ReleasableBytesReference slice(int from, int length) {
         assert hasReferences();
-        return new ReleasableBytesReference(delegate.slice(from, length), refCounted);
+        return new ReleasableBytesReference(delegate.slice(from, length), refCounted, bufferAlreadyCharged);
     }
 
     @Override
     public long ramBytesUsed() {
         assert hasReferences();
         return delegate.ramBytesUsed();
+    }
+
+    /** Whether a circuit breaker charge for the buffer behind this reference is held until it is released, see the constructor. */
+    boolean bufferAlreadyCharged() {
+        return bufferAlreadyCharged;
     }
 
     @Override

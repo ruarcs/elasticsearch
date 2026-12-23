@@ -51,7 +51,7 @@ public class Netty4MessageInboundHandler extends ChannelInboundHandlerAdapter {
         Netty4TcpChannel channel = ctx.channel().attr(Netty4Transport.CHANNEL_KEY).get();
         activityTracker.startActivity();
         try {
-            pipeline.handleBytes(channel, Netty4Utils.toReleasableBytesReference(buffer));
+            pipeline.handleBytes(channel, Netty4Utils.toReleasableBytesReference(buffer, transport.allocatedBufferBreaker(channel)));
         } finally {
             activityTracker.stopActivity();
         }

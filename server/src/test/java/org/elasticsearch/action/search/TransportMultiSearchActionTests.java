@@ -37,12 +37,15 @@ import org.elasticsearch.common.breaker.CircuitBreakingException;
 import org.elasticsearch.common.breaker.NoopCircuitBreaker;
 import org.elasticsearch.common.bytes.BytesArray;
 import org.elasticsearch.common.bytes.BytesReference;
+import org.elasticsearch.common.bytes.CompositeBytesReference;
+import org.elasticsearch.common.bytes.ReleasableBytesReference;
 import org.elasticsearch.common.compress.CompressorFactory;
 import org.elasticsearch.common.document.DocumentField;
 import org.elasticsearch.common.io.stream.CountingStreamOutput;
 import org.elasticsearch.common.io.stream.DelayableWriteable;
 import org.elasticsearch.common.settings.Settings;
 import org.elasticsearch.common.util.concurrent.EsExecutors;
+import org.elasticsearch.core.AbstractRefCounted;
 import org.elasticsearch.search.DocValueFormat;
 import org.elasticsearch.search.SearchHit;
 import org.elasticsearch.search.SearchHits;
@@ -361,6 +364,36 @@ public class TransportMultiSearchActionTests extends ESTestCase {
         );
         // Note: do not use compressedHit after assertEstimateBytes — responseWithHits transfers
         // ownership into SearchHits, and response.decRef() releases the hit transitively.
+    }
+
+    /**
+     * Assert the multi-search estimate counts the length of a source that isn't in a charged buffer, nothing for one that is, and only the
+     * uncharged part of one that spans both, on the hit and on its inner hits.
+     */
+    public void testEstimateHitsLeavesOutSourcesInChargedBuffers() throws Exception {
+        boolean outerCharged = randomBoolean();
+        boolean innerCharged = randomBoolean();
+        BytesArray outerSource = new BytesArray(randomByteArrayOfLength(between(1, 2000)));
+        BytesArray innerSource = new BytesArray(randomByteArrayOfLength(between(1, 2000)));
+        BytesArray chargedPart = new BytesArray(randomByteArrayOfLength(between(1, 2000)));
+        BytesArray unchargedPart = new BytesArray(randomByteArrayOfLength(between(1, 2000)));
+        BytesReference spanningSource = CompositeBytesReference.of(
+            randomBoolean()
+                ? new BytesReference[] { sourceMaybeInChargedBuffer(chargedPart, true), unchargedPart }
+                : new BytesReference[] { unchargedPart, sourceMaybeInChargedBuffer(chargedPart, true) }
+        );
+        SearchHit inner = new SearchHit(0, "inner").sourceRef(sourceMaybeInChargedBuffer(innerSource, innerCharged));
+        SearchHit spanning = new SearchHit(1, "spanning").sourceRef(spanningSource);
+        SearchHit outer = new SearchHit(0, "outer").sourceRef(sourceMaybeInChargedBuffer(outerSource, outerCharged));
+        outer.setInnerHits(
+            Map.of("nested", new SearchHits(new SearchHit[] { inner, spanning }, new TotalHits(2, TotalHits.Relation.EQUAL_TO), 1f))
+        );
+        long expectedSourceBytes = (outerCharged ? 0 : outerSource.length()) + (innerCharged ? 0 : innerSource.length()) + unchargedPart
+            .length();
+        assertEstimateBytes(
+            outer,
+            TransportMultiSearchAction.BASE_RESPONSE_OVERHEAD + 3 * TransportMultiSearchAction.PER_HIT_OBJECT_OVERHEAD + expectedSourceBytes
+        );
     }
 
     public void testEstimateHitFields() throws Exception {
@@ -815,6 +848,10 @@ public class TransportMultiSearchActionTests extends ESTestCase {
             withResponse.decRef();
             withoutResponse.decRef();
         }
+    }
+
+    private static BytesReference sourceMaybeInChargedBuffer(BytesReference source, boolean inChargedBuffer) {
+        return inChargedBuffer ? new ReleasableBytesReference(source, AbstractRefCounted.of(() -> {}), true) : source;
     }
 
     private static void assertEstimateBytes(SearchHit hit, long expectedBytes) throws Exception {

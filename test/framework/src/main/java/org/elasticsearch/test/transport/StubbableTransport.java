@@ -22,6 +22,7 @@ import org.elasticsearch.common.transport.TransportAddress;
 import org.elasticsearch.common.util.MockPageCacheRecycler;
 import org.elasticsearch.common.util.PageCacheRecycler;
 import org.elasticsearch.core.Nullable;
+import org.elasticsearch.core.TimeValue;
 import org.elasticsearch.tasks.Task;
 import org.elasticsearch.transport.BytesRefRecycler;
 import org.elasticsearch.transport.ConnectionProfile;
@@ -143,6 +144,16 @@ public class StubbableTransport implements Transport {
     @Override
     public void setMessageListener(TransportMessageListener listener) {
         delegate.setMessageListener(listener);
+    }
+
+    @Override
+    public void setSlowLogThreshold(TimeValue slowLogThreshold) {
+        delegate.setSlowLogThreshold(slowLogThreshold);
+    }
+
+    @Override
+    public void setChargeAllocatedBufferBytes(boolean chargeAllocatedBufferBytes) {
+        delegate.setChargeAllocatedBufferBytes(chargeAllocatedBufferBytes);
     }
 
     @Override
